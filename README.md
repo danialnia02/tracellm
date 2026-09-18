@@ -5,7 +5,25 @@ including data the user deleted or cleared.
 
 **Targets:** AnythingLLM (LanceDB), Open WebUI (ChromaDB), Ollama.
 
-## Confirmed so far (AnythingLLM, Docker `master` image, 16 Sep 2026)
+## Test environment
+
+| Component | Version |
+|---|---|
+| AnythingLLM | v1.16.1 (Docker image `mintplexlabs/anythingllm:1.16.1`) |
+| Chat model | Any; use whatever model you like. Write down which one you used for each test folder. |
+
+Everyone tests on AnythingLLM v1.16.1 so our results match.
+The chat model does not affect where or how data is stored.
+
+Run it (PowerShell, from the folder where you want the data stored):
+
+```powershell
+docker run -d --name anythingllm -p 3001:3001 -v "${PWD}\anythingllm:/app/server/storage" -e STORAGE_DIR=/app/server/storage mintplexlabs/anythingllm:1.16.1
+```
+
+Then open http://localhost:3001. The app's data appears in the `anythingllm` folder.
+
+## Confirmed so far (AnythingLLM v1.16.1)
 
 | User action | What TraceLLM can still recover |
 |---|---|
