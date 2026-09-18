@@ -1,0 +1,12 @@
+[project]
+name = "tracellm"
+version = "0.1.0"
+description = "Forensic recovery of chats and deleted RAG documents from local LLM apps"
+requires-python = ">=3.10"
+dependencies = ["lancedb"]
+
+[project.scripts]
+tracellm = "tracellm.cli:main"
+
+[tool.setuptools]
+packages = ["tracellm", "tracellm.parsers", "tracellm.recovery"]
