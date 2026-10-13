@@ -1,5 +1,7 @@
 # TraceLLM
 
+See [CONTEXT.md](CONTEXT.md) for full project context, findings and open questions.
+
 Forensic tool that recovers chats and uploaded document text from local LLM apps,
 including data the user deleted or cleared.
 
