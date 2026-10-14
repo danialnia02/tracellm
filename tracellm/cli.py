@@ -33,11 +33,11 @@ def hash_folder(folder):
     folder = Path(folder)
     manifest = {}
     for f in sorted(folder.rglob("*")):
-        if f.is_file():
-            try:
+        try:
+            if f.is_file():
                 manifest[f.relative_to(folder).as_posix()] = hash_file(f)
-            except OSError:
-                pass
+        except OSError:
+            pass
     return manifest
 
 
@@ -80,62 +80,146 @@ def write_csv(records, path):
             ])
 
 
+_APP_LABELS = {"anythingllm": "AnythingLLM", "openwebui": "Open WebUI", "ollama": "Ollama"}
+
+
+def _esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def write_html(records, hash_before, hash_after, path):
     records = sorted(records, key=_sort_key)
     changed = {f for f in hash_before if hash_before.get(f) != hash_after.get(f)}
     added = set(hash_after) - set(hash_before)
     removed = set(hash_before) - set(hash_after)
     intact = not changed and not added and not removed
-
-    rows_html = []
-    for r in records:
-        ts = r.timestamp.strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else ""
-        content = (r.content[:300]
-                   .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        rows_html.append(
-            f'<tr class="{r.status}"><td>{ts}</td><td>{r.app}</td>'
-            f'<td>{r.type}</td><td><span class="badge {r.status}">{r.status}</span></td>'
-            f'<td class="content">{content}</td><td>{r.source_file}</td></tr>')
-
     integrity_msg = ("No files modified during analysis" if intact
                      else f"{len(changed)} modified, {len(added)} added, {len(removed)} removed")
     integrity_cls = "ok" if intact else "warn"
+
+    by_app = {}
+    for r in records:
+        by_app.setdefault(r.app, []).append(r)
+
+    # chat titles from Open WebUI meta events ("chat: Title")
+    chat_titles = {}
+    for r in records:
+        if r.type == "event" and r.app == "openwebui":
+            cid = (r.details or {}).get("chat_id")
+            if cid and r.content.startswith("chat: "):
+                chat_titles[cid] = r.content[6:]
+
+    nav_links = []
+    sections = []
+    for app in sorted(by_app):
+        recs = by_app[app]
+        label = _APP_LABELS.get(app, app)
+        nav_links.append(f'<a href="#{app}">{label}</a>')
+        chat_recs = [r for r in recs if r.type in ("chat", "prompt")]
+        other_recs = [r for r in recs if r.type not in ("chat", "prompt")]
+        parts = [f'<div class="app-section" id="{app}"><h2>{label}'
+                 f' <span class="count">({len(recs)})</span></h2>']
+
+        if chat_recs:
+            convs = {}
+            for r in chat_recs:
+                d = r.details or {}
+                if app == "openwebui":
+                    key = d.get("chat_id", "?")
+                elif app == "anythingllm":
+                    key = str(d.get("thread_id") or d.get("workspace_id") or "default")
+                else:
+                    key = "all"
+                convs.setdefault(key, []).append(r)
+
+            for cid, msgs in convs.items():
+                title = chat_titles.get(cid)
+                if not title:
+                    fp = next((m for m in msgs if m.type == "prompt" and m.content), None)
+                    title = (fp.content[:60] + "...") if fp and len(fp.content) > 60 else (
+                        fp.content[:60] if fp else "Conversation")
+                has_hidden = any(m.status != "live" for m in msgs)
+                badge = ' <span class="badge hidden">hidden</span>' if has_hidden else ""
+                parts.append(
+                    f'<details class="conv" open><summary>{_esc(title)}'
+                    f' <span class="count">({len(msgs)})</span>{badge}</summary>'
+                    f'<div class="chatbox">')
+                for m in msgs:
+                    role = "user" if m.type == "prompt" else "assistant"
+                    ts = m.timestamp.strftime("%Y-%m-%d %H:%M:%S") if m.timestamp else ""
+                    content = _esc(m.content[:2000])
+                    model = (m.details or {}).get("model", "")
+                    model_s = f" &middot; {_esc(model)}" if model else ""
+                    parts.append(
+                        f'<div class="msg {role} {m.status}">'
+                        f'<div class="bubble">{content}</div>'
+                        f'<div class="msg-meta">{ts}{model_s}</div></div>')
+                parts.append('</div></details>')
+
+        if other_recs:
+            parts.append(
+                f'<details><summary>Events, documents &amp; other ({len(other_recs)})</summary>'
+                '<table><thead><tr><th>Time</th><th>Type</th><th>Status</th>'
+                '<th>Content</th><th>Source</th></tr></thead><tbody>')
+            for r in other_recs:
+                ts = r.timestamp.strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else ""
+                parts.append(
+                    f'<tr class="{r.status}"><td>{ts}</td><td>{r.type}</td>'
+                    f'<td><span class="badge {r.status}">{r.status}</span></td>'
+                    f'<td class="content">{_esc(r.content[:300])}</td>'
+                    f'<td>{r.source_file}</td></tr>')
+            parts.append('</tbody></table></details>')
+
+        parts.append('</div>')
+        sections.append("\n".join(parts))
 
     html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>TraceLLM Report</title>
 <style>
-:root {{ --bg:#111; --fg:#eee; --border:#333; --head:#222; }}
-body {{ font-family:system-ui,sans-serif; margin:2rem; background:var(--bg); color:var(--fg); }}
+:root {{ --bg:#0d1117; --fg:#e6edf3; --border:#30363d; --head:#161b22; }}
+body {{ font-family:system-ui,sans-serif; margin:0 auto; max-width:960px; padding:2rem 1rem; background:var(--bg); color:var(--fg); }}
 h1 {{ border-bottom:2px solid var(--border); padding-bottom:.5rem; }}
-table {{ border-collapse:collapse; width:100%; font-size:.85rem; }}
-th,td {{ border:1px solid var(--border); padding:.4rem .6rem; text-align:left; vertical-align:top; }}
-th {{ background:var(--head); position:sticky; top:0; z-index:1; }}
+h2 {{ color:#8b949e; font-size:1.1rem; border-bottom:1px solid var(--border); padding-bottom:.3rem; margin-top:1.5rem; }}
+.count {{ font-weight:normal; font-size:.8rem; color:#484f58; }}
+nav {{ margin:.8rem 0; font-size:.85rem; display:flex; gap:1rem; }}
+nav a {{ color:#58a6ff; text-decoration:none; }} nav a:hover {{ text-decoration:underline; }}
+.app-section {{ margin:1.5rem 0; }}
+.conv {{ margin:.7rem 0; border:1px solid var(--border); border-radius:8px; overflow:hidden; }}
+.conv > summary {{ padding:.5rem .8rem; background:var(--head); cursor:pointer; font-size:.88rem; }}
+.chatbox {{ display:flex; flex-direction:column; gap:.5rem; padding:.8rem; max-height:70vh; overflow-y:auto; }}
+.msg {{ display:flex; flex-direction:column; max-width:78%; }}
+.msg.user {{ align-self:flex-end; }}
+.msg.assistant {{ align-self:flex-start; }}
+.bubble {{ padding:.5rem .8rem; border-radius:14px; white-space:pre-wrap; word-break:break-word; font-size:.86rem; line-height:1.4; max-height:300px; overflow-y:auto; }}
+.msg.user .bubble {{ background:#1f3a5f; border-bottom-right-radius:4px; }}
+.msg.assistant .bubble {{ background:#21262d; border-bottom-left-radius:4px; }}
+.msg.hidden .bubble {{ opacity:.45; border:1px dashed #554; }}
+.msg.deleted_recovered .bubble {{ opacity:.45; border:1px dashed #844; }}
+.msg-meta {{ font-size:.68rem; color:#484f58; margin-top:2px; padding:0 .3rem; }}
+.msg.user .msg-meta {{ text-align:right; }}
+table {{ border-collapse:collapse; width:100%; font-size:.82rem; }}
+th,td {{ border:1px solid var(--border); padding:.3rem .5rem; text-align:left; vertical-align:top; }}
+th {{ background:var(--head); position:sticky; top:0; }}
 .content {{ max-width:40vw; word-break:break-word; white-space:pre-wrap; }}
-tr.live {{ background:#1a2a1a; }}
-tr.hidden {{ background:#2a2a1a; }}
-tr.deleted_recovered {{ background:#2a1a1a; }}
-.badge {{ padding:2px 6px; border-radius:3px; font-size:.75rem; }}
-.badge.live {{ background:#2a5a2a; }}
-.badge.hidden {{ background:#5a5a2a; }}
-.badge.deleted_recovered {{ background:#5a2a2a; }}
-.integrity {{ margin:1rem 0; padding:1rem; border:1px solid var(--border); border-radius:4px; }}
-.ok {{ color:#6f6; }} .warn {{ color:#f66; }}
+tr.live {{ background:#0d1f0d; }} tr.hidden {{ background:#1f1f0d; }} tr.deleted_recovered {{ background:#1f0d0d; }}
+.badge {{ padding:1px 5px; border-radius:3px; font-size:.7rem; }}
+.badge.live {{ background:#1a4a1a; }} .badge.hidden {{ background:#4a4a1a; }} .badge.deleted_recovered {{ background:#4a1a1a; }}
+.integrity {{ margin:.8rem 0; padding:.7rem; border:1px solid var(--border); border-radius:6px; }}
+.ok {{ color:#3fb950; }} .warn {{ color:#f85149; }}
 summary {{ cursor:pointer; font-weight:bold; }}
-.meta {{ color:#999; font-size:.9rem; }}
+.meta {{ color:#8b949e; font-size:.85rem; }}
+details {{ margin:.4rem 0; }}
 </style></head><body>
 <h1>TraceLLM &mdash; Forensic Report</h1>
-<p class="meta">Generated {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")}
-&bull; {len(records)} record(s)</p>
+<p class="meta">Generated {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")} &bull; {len(records)} record(s)</p>
+<nav>{" ".join(nav_links)}</nav>
 <details class="integrity"><summary>Integrity Verification</summary>
-<p>Files hashed: {len(hash_before)} before, {len(hash_after)} after</p>
+<p>Files hashed: {len(hash_before)} before &middot; {len(hash_after)} after</p>
 <p class="{integrity_cls}">{"&#10003;" if intact else "&#9888;"} {integrity_msg}</p>
 </details>
-<table><thead><tr>
-<th>Timestamp</th><th>App</th><th>Type</th><th>Status</th><th>Content</th><th>Source</th>
-</tr></thead><tbody>
-{"".join(rows_html) or '<tr><td colspan="6">No records found</td></tr>'}
-</tbody></table></body></html>"""
+{"".join(sections)}
+</body></html>"""
 
     Path(path).write_text(html, encoding="utf-8")
 

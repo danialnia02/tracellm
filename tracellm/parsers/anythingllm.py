@@ -1,13 +1,135 @@
 """AnythingLLM chats, documents and LanceDB chunks (incl. old versions). Owner: Yu Heng."""
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
 from tracellm.record import Record
 
 
+def _ts(ms):
+    """AnythingLLM stores epoch-milliseconds."""
+    if not ms:
+        return None
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc)
+    except (ValueError, OSError):
+        return None
+
+
+def _parse_chats(db_path, records):
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    for row in db.execute("SELECT * FROM workspace_chats ORDER BY createdAt"):
+        status = "live" if row["include"] else "hidden"
+        # prompt
+        records.append(Record(
+            timestamp=_ts(row["createdAt"]),
+            app="anythingllm", type="prompt", status=status,
+            content=row["prompt"] or "",
+            source_file="anythingllm.db", sha256="",
+            details={"chat_id": row["id"], "workspace_id": row["workspaceId"],
+                     "thread_id": row["thread_id"]},
+        ))
+        # response
+        resp = row["response"] or ""
+        try:
+            resp_data = json.loads(resp)
+            text = resp_data.get("text", resp)
+            sources = resp_data.get("sources", [])
+        except (json.JSONDecodeError, TypeError):
+            text, sources = resp, []
+        records.append(Record(
+            timestamp=_ts(row["createdAt"]),
+            app="anythingllm", type="chat", status=status,
+            content=text,
+            source_file="anythingllm.db", sha256="",
+            details={"chat_id": row["id"], "sources": sources,
+                     "workspace_id": row["workspaceId"], "thread_id": row["thread_id"]},
+        ))
+
+
+def _parse_events(db_path, records):
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    for row in db.execute("SELECT * FROM event_logs ORDER BY occurredAt"):
+        meta = {}
+        try:
+            meta = json.loads(row["metadata"]) if row["metadata"] else {}
+        except json.JSONDecodeError:
+            pass
+        records.append(Record(
+            timestamp=_ts(row["occurredAt"]),
+            app="anythingllm", type="event", status="live",
+            content=row["event"],
+            source_file="anythingllm.db", sha256="",
+            details=meta,
+        ))
+
+
+def _parse_documents(folder, records):
+    """Orphaned document JSON files — survive even after workspace deletion."""
+    docs_dir = folder / "documents" / "custom-documents"
+    if not docs_dir.is_dir():
+        return
+    for f in sorted(docs_dir.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        records.append(Record(
+            timestamp=None,
+            app="anythingllm", type="document", status="live",
+            content=data.get("pageContent", ""),
+            source_file=f"documents/custom-documents/{f.name}", sha256="",
+            details={"title": data.get("title"), "doc_source": data.get("docSource")},
+        ))
+
+
+def _parse_vector_cache(folder, records):
+    """Orphaned vector-cache JSON — chunk text + vectors survive workspace deletion."""
+    vc_dir = folder / "vector-cache"
+    if not vc_dir.is_dir():
+        return
+    for f in sorted(vc_dir.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(data, dict) and "pageContent" in data:
+            # document-style cache
+            continue  # already handled by _parse_documents
+        if isinstance(data, list):
+            for chunk in data:
+                if not isinstance(chunk, dict):
+                    continue
+                meta = chunk.get("metadata", {})
+                text = meta.get("text", "")
+                if not text:
+                    continue
+                records.append(Record(
+                    timestamp=None,
+                    app="anythingllm", type="document_chunk", status="live",
+                    content=text,
+                    source_file=f"vector-cache/{f.name}", sha256="",
+                    details={"chunk_id": chunk.get("id"),
+                             "title": meta.get("title")},
+                ))
+
+
 def parse(folder: str) -> list[Record]:
-    """folder = the app's data folder (found by intake). Returns every record found."""
-    raise NotImplementedError
+    folder = Path(folder)
+    records = []
+    db_path = folder / "anythingllm.db"
+    if db_path.is_file():
+        _parse_chats(db_path, records)
+        _parse_events(db_path, records)
+    _parse_documents(folder, records)
+    _parse_vector_cache(folder, records)
+    return records
 
 
-if __name__ == "__main__":  # dev run: python -m tracellm.parsers.anythingllm <data folder>
+if __name__ == "__main__":
     import sys
     for r in parse(sys.argv[1]):
-        print(r)
+        print(f"[{r.status}] {r.type}: {r.content[:80]}")
