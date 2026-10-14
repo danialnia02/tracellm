@@ -9,3 +9,4 @@ dist/
 # real evidence and tool output never go in the repo
 evidence/
 output/
+tracellm-output/
