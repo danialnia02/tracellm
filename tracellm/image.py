@@ -8,9 +8,9 @@ Allocated files land under <dest>/<app>/ so the normal parsers run on them uncha
 Deleted files land under <dest>/<app>/_deleted/ (path separators flattened) and are
 reported as `deleted_recovered` records, so a recovered file is never mistaken for a live one.
 
-Content whose file-system record is gone entirely needs raw carving instead; see
-experiments/carve_disk_image.py. On a TRIM-enabled SSD freed blocks are erased within
-seconds, so expect this to work on virtual disks and spinning drives.
+Content whose file-system record is gone entirely is picked up by carve.py, which runs
+after the file-system pass. On a TRIM-enabled SSD freed blocks are erased within seconds,
+so expect this to work on virtual disks and spinning drives.
 """
 import hashlib
 from datetime import datetime, timezone
@@ -203,6 +203,12 @@ def extract(image_path, dest):
             records.extend(recovered)
             print(f"  [{app}] {app_dir} (partition @ {offset}) "
                   f"-> {live} file(s), {len(recovered)} deleted recovered")
+
+    from tracellm.carve import carve
+    known = {hashlib.sha256(f.read_bytes()).hexdigest() for f in dest.rglob("*") if f.is_file()}
+    carved = carve(img, dest / "_carved", known)
+    print(f"  raw carve: {len(carved)} chunk(s) from fragments with no file record")
+    records.extend(carved)
 
     return apps, records
 

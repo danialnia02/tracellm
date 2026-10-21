@@ -37,7 +37,8 @@ deletion:
    Image intake is implemented in `tracellm/image.py`: pass an image instead of a folder and it
    finds the app folders inside, extracts them for the normal parsers, and recovers deleted files
    into `<app>/_deleted/` as `deleted_recovered` records. Raw carving (no file record left) is
-   still only in `experiments/carve_disk_image.py`.
+   in `tracellm/carve.py`: a Lance footer states its own file length, so start and end come
+   from the footer alone; a candidate is kept only if `LanceFileReader` reads it back.
 
 Output: one searchable HTML timeline + CSV, every record marked `live` / `hidden` /
 `deleted_recovered` and tied to its source file and hash.
@@ -114,7 +115,7 @@ Limits measured, all worth reporting:
 tracellm/
   record.py              the shared contract — every parser returns list[Record]
   cli.py                 entry point                        (Danial)
-  image.py               disk-image intake via pytsk3       (Danial)
+  image.py, carve.py     disk-image intake + raw Lance carving (Danial)
   parsers/ollama.py                                         (Danial)
   parsers/anythingllm.py                                    (Yue Heng)
   parsers/openwebui.py                                      (Naqib)

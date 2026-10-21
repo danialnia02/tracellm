@@ -242,7 +242,7 @@ def main():
         from tracellm.image import extract
         print(f"Disk image: {args.evidence}")
         apps, image_records = extract(args.evidence, out / "extracted")
-        if not apps:
+        if not apps and not image_records:
             sys.exit(f"No LLM app data found in image: {args.evidence}")
     elif args.evidence:
         apps = detect(Path(args.evidence))

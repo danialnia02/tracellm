@@ -58,7 +58,7 @@ python carve_disk_image.py evidence.dd --out carved --find "CANARY-ALPHA-1111"
 
 ### `make_test_image.sh`
 Builds a 64 MB FAT16 image holding an AnythingLLM storage folder with one file deleted, using
-mtools inside a container - no admin rights, no VM. Used to test `tracellm <image>` intake:
+mtools inside a container - no admin rights, no VM. Also stages a Lance fragment that is deleted *and* has its directory entry zeroed, which only raw carving can find. Used to test `tracellm <image>` intake:
 on 21 Oct 2026 the deleted `documents/deleteme.json` came back byte-identical (SHA-256
 `5fe32e9c...`) and was reported as `deleted_recovered`.
 
