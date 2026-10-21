@@ -100,7 +100,9 @@ def _parse_vector_cache(folder, records):
             # document-style cache
             continue  # already handled by _parse_documents
         if isinstance(data, list):
-            for chunk in data:
+            # the cache is a list of lists: one inner list per embedded batch
+            chunks = [c for item in data for c in (item if isinstance(item, list) else [item])]
+            for chunk in chunks:
                 if not isinstance(chunk, dict):
                     continue
                 meta = chunk.get("metadata", {})

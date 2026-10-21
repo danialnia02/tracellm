@@ -10,3 +10,9 @@ dist/
 evidence/
 output/
 tracellm-output/
+
+# per-scenario test runs (contain chat content)
+reset/
+threaddelete/
+docdelete/
+workspacedelete/
