@@ -1,7 +1,7 @@
 # TraceLLM — project context
 
 Handoff notes so anyone (human or AI) can pick this up without re-deriving the work.
-Last updated 13 Oct 2026.
+Last updated 21 Oct 2026.
 
 ## The assignment
 
@@ -34,6 +34,10 @@ deletion:
    SQLite rows rebuilt from freelist pages, orphaned caches left after workspace deletion.
 3. **Storage-level recovery** — works from a disk image (.dd/.E01) or mounted volume via `pytsk3`,
    carving unlinked files from unallocated space, and salvaging partly overwritten Lance fragments.
+   Image intake is implemented in `tracellm/image.py`: pass an image instead of a folder and it
+   finds the app folders inside, extracts them for the normal parsers, and recovers deleted files
+   into `<app>/_deleted/` as `deleted_recovered` records. Raw carving (no file record left) is
+   still only in `experiments/carve_disk_image.py`.
 
 Output: one searchable HTML timeline + CSV, every record marked `live` / `hidden` /
 `deleted_recovered` and tied to its source file and hash.
@@ -97,8 +101,12 @@ Limits measured, all worth reporting:
 4. Re-run the 4 scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image; findings so far are
    from the newer `master` build.
 5. Whether AnythingLLM ever calls LanceDB `optimize()`/prune, which would destroy old versions.
-6. Desktop-app install (`%APPDATA%\anythingllm-desktop\storage`) vs Docker: confirm the folder
-   layout matches, then native installs in VMs for the final evaluation.
+6. Native installs in VMs (Windows 11 + Ubuntu) for the final evaluation set and disk images.
+   (Windows desktop install **confirmed 21 Oct 2026**: the folder layout, the 12 columns of
+   `workspace_chats`, `journal_mode = delete` and page size 4096 all match Docker, and
+   `detect.py` finds `%APPDATA%\anythingllm-desktop\storage` unaided. Extra folders are
+   cosmetic: `engines/`, `hotdir/`, `logs/`. It hashes ~705 files because `models/` holds the
+   bundled embedder — consider excluding or hashing that separately.)
 
 ## Repo
 
@@ -106,6 +114,7 @@ Limits measured, all worth reporting:
 tracellm/
   record.py              the shared contract — every parser returns list[Record]
   cli.py                 entry point                        (Danial)
+  image.py               disk-image intake via pytsk3       (Danial)
   parsers/ollama.py                                         (Danial)
   parsers/anythingllm.py                                    (Yue Heng)
   parsers/openwebui.py                                      (Naqib)
@@ -114,7 +123,7 @@ experiments/             proofs of concept + results README — NOT the tool, re
 ```
 
 `Record` fields: `timestamp, app, type, status, content, source_file, sha256, details`.
-Everything except `record.py` and `experiments/` is still a `NotImplementedError` stub.
+Only `recovery/sqlite_deleted.py` and `recovery/rebuild.py` are still `NotImplementedError` stubs.
 
 Working experiment scripts (all verified against real evidence):
 

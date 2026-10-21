@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tracellm.detect import auto_detect, detect
-from tracellm.record import Record
 
 PARSERS = {
     "anythingllm": "tracellm.parsers.anythingllm",
@@ -229,12 +228,23 @@ def main():
         prog="tracellm",
         description="Forensic recovery of chats and documents from local LLM apps")
     p.add_argument("evidence", nargs="?",
-                   help="evidence folder (app data dir, or parent containing them)")
+                   help="evidence folder (app data dir, or parent containing them), "
+                        "or a disk image (.dd/.raw/.E01/.vhd)")
     p.add_argument("-o", "--output", default="tracellm-output", help="output directory")
     args = p.parse_args()
 
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+
     # --- detect ---
-    if args.evidence:
+    image_records = []
+    if args.evidence and Path(args.evidence).is_file():
+        from tracellm.image import extract
+        print(f"Disk image: {args.evidence}")
+        apps, image_records = extract(args.evidence, out / "extracted")
+        if not apps:
+            sys.exit(f"No LLM app data found in image: {args.evidence}")
+    elif args.evidence:
         apps = detect(Path(args.evidence))
         if not apps:
             sys.exit(f"No LLM app data found in: {args.evidence}")
@@ -243,8 +253,9 @@ def main():
         if not apps:
             sys.exit("No LLM app data found in default locations. Pass a folder explicitly.")
 
-    for app, path in apps.items():
-        print(f"  [{app}] {path}")
+    if not image_records:
+        for app, path in apps.items():
+            print(f"  [{app}] {path}")
 
     # --- hash before ---
     print("Hashing evidence files ...")
@@ -256,7 +267,7 @@ def main():
 
     # --- parse ---
     print("Parsing ...")
-    records = run_parsers(apps, hash_before)
+    records = image_records + run_parsers(apps, hash_before)
 
     # --- hash after ---
     hash_after = {}
@@ -265,9 +276,6 @@ def main():
             hash_after[f"{app}/{rel}"] = h
 
     # --- output ---
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
-
     with open(out / "hashes_before.json", "w") as f:
         json.dump(hash_before, f, indent=2)
     with open(out / "hashes_after.json", "w") as f:

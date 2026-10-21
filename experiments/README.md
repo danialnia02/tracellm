@@ -56,6 +56,17 @@ entries still had a usable record, while content carving recovered all of them.
 python carve_disk_image.py evidence.dd --out carved --find "CANARY-ALPHA-1111"
 ```
 
+### `make_test_image.sh`
+Builds a 64 MB FAT16 image holding an AnythingLLM storage folder with one file deleted, using
+mtools inside a container - no admin rights, no VM. Used to test `tracellm <image>` intake:
+on 21 Oct 2026 the deleted `documents/deleteme.json` came back byte-identical (SHA-256
+`5fe32e9c...`) and was reported as `deleted_recovered`.
+
+```bash
+./make_test_image.sh "$APPDATA/anythingllm-desktop/storage" /tmp/imgbuild
+python -m tracellm.cli /tmp/imgbuild/test.img -o out
+```
+
 ## Caveats to repeat in the report
 
 - **TRIM**: on an SSD the drive erases freed blocks within seconds of a delete. Carving worked
