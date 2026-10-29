@@ -27,14 +27,22 @@ def hash_file(path):
     return h.hexdigest()
 
 
-def hash_folder(folder):
+# Bundled application files that are never evidence (AnythingLLM Desktop ships a 5 GB Ollama
+# runtime and an embedding model). Skipped from hashing only; Ollama's own models/ is evidence.
+NOT_EVIDENCE = {"anythingllm": {"engines", "models"}}
+
+
+def hash_folder(folder, skip=()):
     """SHA-256 every file under folder. Returns {relative_posix_path: hash}."""
     folder = Path(folder)
     manifest = {}
     for f in sorted(folder.rglob("*")):
+        rel = f.relative_to(folder)
+        if rel.parts[0] in skip:
+            continue
         try:
             if f.is_file():
-                manifest[f.relative_to(folder).as_posix()] = hash_file(f)
+                manifest[rel.as_posix()] = hash_file(f)
         except OSError:
             pass
     return manifest
@@ -261,7 +269,7 @@ def main():
     print("Hashing evidence files ...")
     hash_before = {}
     for app, folder in apps.items():
-        for rel, h in hash_folder(folder).items():
+        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(app, ())).items():
             hash_before[f"{app}/{rel}"] = h
     print(f"  {len(hash_before)} file(s) hashed")
 
@@ -272,7 +280,7 @@ def main():
     # --- hash after ---
     hash_after = {}
     for app, folder in apps.items():
-        for rel, h in hash_folder(folder).items():
+        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(app, ())).items():
             hash_after[f"{app}/{rel}"] = h
 
     # --- output ---
