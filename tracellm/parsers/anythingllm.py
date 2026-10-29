@@ -4,6 +4,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tracellm.recovery.sqlite_deleted import recover
 from tracellm.record import Record
 
 
@@ -17,36 +18,48 @@ def _ts(ms):
         return None
 
 
+def _chat_records(row, status, records, extra=None):
+    """Prompt + reply Records for one workspace_chats row (live, hidden or recovered)."""
+    extra = extra or {}
+    # prompt
+    records.append(Record(
+        timestamp=_ts(row["createdAt"]),
+        app="anythingllm", type="prompt", status=status,
+        content=row["prompt"] or "",
+        source_file="anythingllm.db", sha256="",
+        details={"chat_id": row["id"], "workspace_id": row["workspaceId"],
+                 "thread_id": row["thread_id"], **extra},
+    ))
+    # response
+    resp = row["response"] or ""
+    try:
+        resp_data = json.loads(resp)
+        text = resp_data.get("text", resp)
+        sources = resp_data.get("sources", [])
+    except (json.JSONDecodeError, TypeError):
+        text, sources = resp, []
+    records.append(Record(
+        timestamp=_ts(row["createdAt"]),
+        app="anythingllm", type="chat", status=status,
+        content=text,
+        source_file="anythingllm.db", sha256="",
+        details={"chat_id": row["id"], "sources": sources,
+                 "workspace_id": row["workspaceId"], "thread_id": row["thread_id"], **extra},
+    ))
+
+
 def _parse_chats(db_path, records):
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     for row in db.execute("SELECT * FROM workspace_chats ORDER BY createdAt"):
-        status = "live" if row["include"] else "hidden"
-        # prompt
-        records.append(Record(
-            timestamp=_ts(row["createdAt"]),
-            app="anythingllm", type="prompt", status=status,
-            content=row["prompt"] or "",
-            source_file="anythingllm.db", sha256="",
-            details={"chat_id": row["id"], "workspace_id": row["workspaceId"],
-                     "thread_id": row["thread_id"]},
-        ))
-        # response
-        resp = row["response"] or ""
-        try:
-            resp_data = json.loads(resp)
-            text = resp_data.get("text", resp)
-            sources = resp_data.get("sources", [])
-        except (json.JSONDecodeError, TypeError):
-            text, sources = resp, []
-        records.append(Record(
-            timestamp=_ts(row["createdAt"]),
-            app="anythingllm", type="chat", status=status,
-            content=text,
-            source_file="anythingllm.db", sha256="",
-            details={"chat_id": row["id"], "sources": sources,
-                     "workspace_id": row["workspaceId"], "thread_id": row["thread_id"]},
-        ))
+        _chat_records(row, "live" if row["include"] else "hidden", records)
+
+
+def _parse_deleted_chats(db_path, records):
+    """Chats the user deleted: rows whose page went back to the SQLite freelist."""
+    for hit in recover(str(db_path), ["workspace_chats"]):
+        _chat_records(hit["values"], "deleted_recovered", records,
+                      {"recovered_from": f"freelist page {hit['page']}"})
 
 
 def _parse_events(db_path, records):
@@ -125,6 +138,7 @@ def parse(folder: str) -> list[Record]:
     db_path = folder / "anythingllm.db"
     if db_path.is_file():
         _parse_chats(db_path, records)
+        _parse_deleted_chats(db_path, records)
         _parse_events(db_path, records)
     _parse_documents(folder, records)
     _parse_vector_cache(folder, records)
