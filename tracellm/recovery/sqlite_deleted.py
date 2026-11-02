@@ -311,6 +311,8 @@ def recover(db_path, tables=None):
                     hit, partial = (None, *hit[:2]), hit[2]
                 _, values, size = hit
                 p += size
+                if rowid is None and not any(isinstance(v, str) and v.strip("\x00") for v in values):
+                    continue  # a headless "row" with no real text is zeroed space, not data
                 if alias:
                     values[alias_at] = rowid
                 # without a rowid, an older copy of a live row is recognised by its text

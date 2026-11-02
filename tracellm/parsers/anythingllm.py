@@ -63,6 +63,31 @@ def _parse_deleted_chats(db_path, records):
                        "partial": hit["partial"]})
 
 
+def _parse_deleted_rows(db_path, records):
+    """Workspaces, threads and document attachments the user deleted."""
+    for hit in recover(str(db_path), ["workspaces", "workspace_threads", "workspace_documents"]):
+        v = hit["values"]
+        if hit["table"] == "workspace_documents":
+            rtype, content = "document", v["filename"]
+            extra = {"doc_id": v["docId"], "doc_path": v["docpath"],
+                     "workspace_id": v["workspaceId"]}
+        elif hit["table"] == "workspaces":
+            rtype, content = "event", f"workspace: {v['name']}"
+            extra = {"kind": "workspace", "slug": v["slug"]}
+        else:
+            rtype, content = "event", f"thread: {v['name']}"
+            extra = {"kind": "thread", "slug": v["slug"], "thread_id": v["id"],
+                     "workspace_id": v["workspace_id"]}
+        records.append(Record(
+            timestamp=_ts(v["createdAt"]),
+            app="anythingllm", type=rtype, status="deleted_recovered",
+            content=content or "",
+            source_file="anythingllm.db", sha256="",
+            details={"recovered_from": f"{hit['where']} page {hit['page']}",
+                     "partial": hit["partial"], **extra},
+        ))
+
+
 def _parse_events(db_path, records):
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
@@ -140,6 +165,7 @@ def parse(folder: str) -> list[Record]:
     if db_path.is_file():
         _parse_chats(db_path, records)
         _parse_deleted_chats(db_path, records)
+        _parse_deleted_rows(db_path, records)
         _parse_events(db_path, records)
     _parse_documents(folder, records)
     _parse_vector_cache(folder, records)
