@@ -56,10 +56,11 @@ def _parse_chats(db_path, records):
 
 
 def _parse_deleted_chats(db_path, records):
-    """Chats the user deleted: rows whose page went back to the SQLite freelist."""
+    """Chats the user deleted: rows left in freelist pages or in unused space of live pages."""
     for hit in recover(str(db_path), ["workspace_chats"]):
         _chat_records(hit["values"], "deleted_recovered", records,
-                      {"recovered_from": f"freelist page {hit['page']}"})
+                      {"recovered_from": f"{hit['where']} page {hit['page']}",
+                       "partial": hit["partial"]})
 
 
 def _parse_events(db_path, records):

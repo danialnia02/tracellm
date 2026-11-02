@@ -11,9 +11,15 @@ Without those checks most offsets decode into plausible-looking garbage (3 of 4 
 misaligned in our first naive scan). Rows too big for one page spill into overflow pages;
 those are followed, so long replies with source chunks come back whole.
 
-Limits: freelist pages only. Rows left in free blocks inside a live page, and rows in a WAL,
-are not read. A freed page is handed to the next write, so recover soon after the delete.
-Rows under MIN_PAYLOAD bytes are skipped; tiny payloads give too many false hits.
+Where it looks: whole freelist pages, and the unused space inside live table pages (the gap
+above the cell area, and free blocks). Deleting a cell in a live page overwrites its first 4
+bytes with a free-block header, which wipes the rowid; parse_headless rebuilds such a row
+from its record header and accepts it only if that header's size matches the cell exactly.
+If a later write landed on a row's tail, the part that survives is returned as `partial`.
+
+Limits: rows in a WAL are not read, nor cells merged into a larger free block (the size test
+fails). Freed space is handed to the next write, so recover soon after the delete. Rows under
+MIN_PAYLOAD bytes are skipped; tiny payloads give too many false hits.
 """
 import sqlite3
 import struct
@@ -117,31 +123,108 @@ def parse_cell(db, p, ncols, page_size, usable):
         if header_len + sum(serial_len(t) for t in types) != payload_len:
             return None
 
-        n_local = local_size(payload_len, usable)
-        payload = bytearray(db[i:i + n_local])
-        cell_bytes = (i - p) + n_local
-        if n_local < payload_len:
-            ptr = int.from_bytes(db[i + n_local:i + n_local + 4], "big")
-            cell_bytes += 4
-            pages_total = len(db) // page_size
-            while len(payload) < payload_len:
-                if not 0 < ptr <= pages_total:
-                    return None  # chain broken or page reused: row incomplete
-                base = (ptr - 1) * page_size
-                take = min(payload_len - len(payload), usable - 4)
-                payload += db[base + 4:base + 4 + take]
-                ptr = int.from_bytes(db[base:base + 4], "big")
-        if len(payload) != payload_len:
-            return None
-
-        k, values = header_len, []
-        for t in types:
-            n = serial_len(t)
-            values.append(decode_value(t, payload[k:k + n]))
-            k += n
-        return rowid, values, cell_bytes
+        got = _values(db, i, b"", payload_len, header_len, types, page_size, usable)
+        return got and (rowid, got[0], (i - p) + got[1])
     except (IndexError, TypeError, struct.error):
         return None
+
+
+def _values(db, i, lead, payload_len, header_len, types, page_size, usable):
+    """Decode a cell's column values. The payload starts at db[i], after `lead` (bytes that
+    were lost and are put back). Follows overflow pages. Returns (values, bytes read from i)
+    or None if the row is incomplete (chain broken or a page reused)."""
+    n_local = local_size(payload_len, usable)
+    used = n_local - len(lead)
+    payload = bytearray(lead) + db[i:i + used]
+    if n_local < payload_len:
+        ptr = int.from_bytes(db[i + used:i + used + 4], "big")
+        used += 4
+        pages_total = len(db) // page_size
+        while len(payload) < payload_len:
+            if not 0 < ptr <= pages_total:
+                return None
+            base = (ptr - 1) * page_size
+            take = min(payload_len - len(payload), usable - 4)
+            payload += db[base + 4:base + 4 + take]
+            ptr = int.from_bytes(db[base:base + 4], "big")
+    if len(payload) != payload_len:
+        return None
+    k, values = header_len, []
+    for t in types:
+        n = serial_len(t)
+        values.append(decode_value(t, payload[k:k + n]))
+        k += n
+    return values, used
+
+
+def _partial(db, q, avail, lead, header_len, types):
+    """Decode what is left of a cell whose tail was overwritten: only the first `avail` bytes
+    from db[q] are still the deleted row's. Cut-off text is kept, later columns become None."""
+    payload = bytes(lead) + db[q:q + avail]
+    k, values = header_len, []
+    for t in types:
+        n = serial_len(t)
+        if k >= len(payload):
+            values.append(None)
+        elif k + n > len(payload):
+            values.append(payload[k:].decode("utf-8", "replace") if t >= 13 and t % 2 else None)
+        else:
+            values.append(decode_value(t, payload[k:k + n]))
+        k += n
+    return values
+
+
+def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
+    """Try to read a cell whose first bytes were overwritten by a free-block header.
+
+    Deleting a cell in the middle of a page puts a 4-byte header (next block, size) over its
+    start: the payload length, the rowid, and often the header length. The rest is intact, and
+    the lost payload length is just header length + the sizes the header declares. Tries q as
+    the header-length byte, then q as the first column type with the header-length byte lost.
+    The free-block header in front must state exactly this cell's size, which rules out nearly
+    every false hit. Cells merged into a larger free block fail that test and are not read.
+
+    If a later write landed on the cell's tail (it runs past `end`), what is left is returned
+    as a partial row. Returns (values, bytes_read, partial) or None. The rowid is gone for
+    good, so it is not returned.
+    """
+    for lost in (0, 1):
+        try:
+            if lost:
+                j, hdr_end = q, None
+            else:
+                header_len, j = varint(db, q)
+                if not 2 < header_len < 200:
+                    continue
+                hdr_end = q + header_len
+            types = []
+            while len(types) < ncols and (hdr_end is None or j < hdr_end):
+                t, j = varint(db, j)
+                types.append(t)
+            if len(types) != ncols or (hdr_end is not None and j != hdr_end):
+                continue
+            if lost:
+                header_len = j - q + 1
+            if (alias_at is not None and types[alias_at] != 0) or 10 in types or 11 in types:
+                continue
+            payload_len = header_len + sum(serial_len(t) for t in types)
+            if not MIN_PAYLOAD <= payload_len <= MAX_PAYLOAD:
+                continue
+            lead = bytes([header_len]) if lost else b""
+            n_local = local_size(payload_len, usable)
+            used = n_local - len(lead) + (4 if n_local < payload_len else 0)
+            # the 4 bytes in front are the free-block header; its size is this cell's length
+            if int.from_bytes(db[q - 2:q], "big") != 4 + used:
+                continue
+            if end is None or q + used <= end:
+                got = _values(db, q, lead, payload_len, header_len, types, page_size, usable)
+                if got:
+                    return got[0], got[1], False
+            elif end - q >= header_len - len(lead):
+                return _partial(db, q, end - q, lead, header_len, types), used, True
+        except (IndexError, TypeError, struct.error):
+            continue
+    return None
 
 
 def _tables(con):
@@ -157,17 +240,54 @@ def _tables(con):
     return out
 
 
-def recover(db_path, tables=None):
-    """Return deleted rows found on free pages of db_path.
+def _text(values):
+    return tuple(v for v in values if isinstance(v, (str, bytes)))
 
-    Each result: {"table", "rowid", "page", "where": "freelist", "values": {column: value}}.
-    Rows identical to a row still in the table are dropped, so only deleted data comes back.
+
+def unused_regions(db, page_size, free):
+    """Yield (page, start, end, where) for every byte range that holds no live data.
+
+    Whole freelist pages, plus inside each live table-leaf page the gap between the cell
+    pointer array and the cell area, and the free blocks. SQLite does not clear these, so a
+    deleted row often survives intact there (the newest cell sits at the low end of the area
+    and leaves its bytes in the gap when it is deleted).
+    """
+    total = len(db) // page_size
+    for pg in range(1, total + 1):
+        base = (pg - 1) * page_size
+        if pg in free:
+            yield pg, base, base + page_size, "freelist"
+            continue
+        h = base + (100 if pg == 1 else 0)
+        if db[h] != 0x0D:
+            continue
+        n = int.from_bytes(db[h + 3:h + 5], "big")
+        content = int.from_bytes(db[h + 5:h + 7], "big") or 65536
+        if h + 8 + 2 * n < base + content <= base + page_size:
+            yield pg, h + 8 + 2 * n, base + content, "free space"
+        fb = int.from_bytes(db[h + 1:h + 3], "big")
+        for _ in range(page_size // 4):
+            size = int.from_bytes(db[base + fb + 2:base + fb + 4], "big") if fb else 0
+            if not 4 <= size <= page_size - fb:
+                break
+            yield pg, base + fb, base + fb + size, "free space"
+            fb = int.from_bytes(db[base + fb:base + fb + 2], "big")
+
+
+def recover(db_path, tables=None):
+    """Return deleted rows found in unused space of db_path (see unused_regions).
+
+    Each result: {"table", "rowid" (None when the cell's head was overwritten), "page",
+    "where": "freelist" | "free space", "partial" (a later write overwrote the row's tail),
+    "values": {column: value}}. Rows identical to a live row are dropped, and so are older
+    copies of a row that still exists (same rowid), so only deleted data comes back.
     Pass tables=[...] to restrict the search; with none, every table is tried and a cell that
     fits two tables with the same column count is reported for both.
     """
     db = Path(db_path).read_bytes()
     page_size, reserved, pages = free_pages(db)
     usable = page_size - reserved
+    regions = list(unused_regions(db, page_size, pages))
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     schema = _tables(con)
     results = []
@@ -175,23 +295,36 @@ def recover(db_path, tables=None):
         if tables and table not in tables:
             continue
         live = {tuple(r) for r in con.execute(f'select * from "{table}"')}
-        seen = set()
-        for pg in sorted(pages):
-            p, end = (pg - 1) * page_size, pg * page_size
+        live_ids = {r[0] for r in con.execute(f'select rowid from "{table}"')}
+        live_text = {_text(r) for r in live}
+        alias_at = cols.index(alias) if alias else None
+        seen, found = set(), []
+        for pg, p, end, where in regions:
             while p < end:
                 hit = parse_cell(db, p, len(cols), page_size, usable)
-                if not hit:
-                    p += 1
-                    continue
-                rowid, values, size = hit
+                rowid, partial = (hit[0], False) if hit and p + hit[2] <= end else (None, False)
+                if rowid is None:
+                    hit = parse_headless(db, p, len(cols), alias_at, page_size, usable, end)
+                    if not hit:
+                        p += 1
+                        continue
+                    hit, partial = (None, *hit[:2]), hit[2]
+                _, values, size = hit
                 p += size
                 if alias:
-                    values[cols.index(alias)] = rowid
-                if rowid in seen or tuple(values) in live:
+                    values[alias_at] = rowid
+                # without a rowid, an older copy of a live row is recognised by its text
+                key = rowid if rowid is not None else _text(values)
+                if key in seen or rowid in live_ids or tuple(values) in live \
+                        or (rowid is None and _text(values) in live_text):
                     continue
-                seen.add(rowid)
-                results.append({"table": table, "rowid": rowid, "page": pg,
-                                "where": "freelist", "values": dict(zip(cols, values))})
+                seen.add(key)
+                found.append({"table": table, "rowid": rowid, "page": pg, "where": where,
+                              "partial": partial, "values": dict(zip(cols, values))})
+        # a headless copy of a row already recovered with its rowid is the same row
+        with_id = {_text(list(r["values"].values())) for r in found if r["rowid"] is not None}
+        results += [r for r in found if r["rowid"] is not None
+                    or _text(list(r["values"].values())) not in with_id]
     con.close()
     return results
 
@@ -222,6 +355,24 @@ def _selftest():
             assert (got["id"], got["thread"], got["prompt"], got["response"], got["score"],
                     got["include"]) == (i, thread, prompt, response, score, include), i
         assert 7 not in found, "live row must not be reported as deleted"
+    for later_insert in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "g.db")
+            con = sqlite3.connect(path)
+            con.execute("pragma secure_delete=off")
+            con.execute("create table t (id integer primary key, a text, b text)")
+            for i in range(1, 5):
+                con.execute("insert into t values (?,?,?)", (i, f"first {i} " + "p" * 60, "q" * 300))
+            con.commit()
+            con.execute("delete from t where id = 4")  # newest cell: stays in the page's gap
+            if later_insert:
+                con.execute("insert into t values (9, 'new', ?)", ("n" * 150,))
+            con.commit()
+            con.close()
+            [row] = recover(path, ["t"])
+            assert row["values"]["a"] == "first 4 " + "p" * 60, row
+            assert row["partial"] == later_insert, row
+            assert (row["values"]["b"] == "q" * 300) == (not later_insert), row
     assert varint(b"\x81\x00", 0) == (128, 2)
     assert local_size(100, 4096) == 100
     assert local_size(9000, 4096) < 4061
