@@ -238,7 +238,7 @@ def main():
     p.add_argument("evidence", nargs="?",
                    help="evidence folder (app data dir, or parent containing them), "
                         "or a disk image (.dd/.raw/.E01/.vhd)")
-    p.add_argument("-o", "--output", default="tracellm-output", help="output directory")
+    p.add_argument("-o", "--output", default="output", help="output directory")
     args = p.parse_args()
 
     out = Path(args.output)

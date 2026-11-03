@@ -172,8 +172,10 @@ Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_delete
 
 ```
 pip install pylance pytsk3
-python -m tracellm.cli <evidence> -o <output dir>
+python -m tracellm.cli <evidence> -o output/<run name>
 ```
+
+`output/` (repo root, gitignored) is the default. Use a fresh subfolder per run.
 
 `<evidence>` is an app data folder (or a folder containing several), or a raw disk image
 (`.dd`, `.raw`, or a VMware `-flat.vmdk`). For an image it finds the app folders inside,

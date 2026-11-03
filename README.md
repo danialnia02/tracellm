@@ -67,10 +67,11 @@ pip install -e .
 ```
 
 Run the whole tool on a data folder or a raw disk image (`.dd`, `.raw`, VMware `-flat.vmdk`).
-Put the output outside the repo so evidence never gets committed:
+Results go to `output/` in the repo root, which is gitignored so evidence never gets committed.
+Give each run its own subfolder, because a reused folder keeps old extracted files:
 
 ```bash
-python -m tracellm.cli path/to/evidence -o path/to/output
+python -m tracellm.cli path/to/evidence -o output/my-run
 ```
 
 Open `report.html` in the output folder, or filter `timeline.csv` for `deleted_recovered`.
