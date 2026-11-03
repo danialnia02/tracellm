@@ -1,7 +1,7 @@
 # TraceLLM — project context
 
 Handoff notes so anyone (human or AI) can pick this up without re-deriving the work.
-Last updated 21 Oct 2026.
+Last updated 3 Nov 2026.
 
 ## The assignment
 
@@ -30,8 +30,13 @@ It works in three layers, each existing because the previous one fails at a deep
 deletion:
 
 1. **Live artifacts** — chats, documents, chunks, events, plus SHA-256 hashing before/after.
-2. **Application-level recovery** — LanceDB version diffing, chats only *flagged* hidden, deleted
-   SQLite rows rebuilt from freelist pages, orphaned caches left after workspace deletion.
+2. **Application-level recovery** — LanceDB version diffing (`parsers/anythingllm.py`: a chunk in an
+   older table version but not the newest is `deleted_recovered`, stamped with the time of the
+   first version without it), chats only *flagged* hidden, deleted SQLite rows rebuilt from
+   freelist pages **and from unused space inside live pages** (`recovery/sqlite_deleted.py`),
+   orphaned caches left after workspace deletion. Deleted workspaces, threads and document
+   rows are reported too (as `event` / `document` records). A row whose tail was overwritten, or
+   whose overflow chain is broken, comes back flagged `partial`.
 3. **Storage-level recovery** — works from a disk image (.dd/.E01) or mounted volume via `pytsk3`,
    carving unlinked files from unallocated space, and salvaging partly overwritten Lance fragments.
    Image intake is implemented in `tracellm/image.py`: pass an image instead of a folder and it
@@ -73,6 +78,39 @@ Limits measured, all worth reporting:
 - **Metadata alone is unreliable**: after one delete only 1 of 4 deleted entries still had a usable
   file record, and it returned the wrong bytes; content carving recovered all of them.
 
+## Proven findings (AnythingLLM Desktop, Windows 10 VM on NTFS, 29 Oct – 3 Nov 2026)
+
+Native desktop install in a VMware VM, free online LLM provider, TRIM off in the guest
+(`fsutil behavior set DisableDeleteNotify 1`). The VM disk was exported to a raw image
+(`vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image) and run through
+`tracellm.cli`. Three rounds; each scan of the 60 GB image takes about 4 minutes.
+
+| User action | Recovered |
+|---|---|
+| Remove a document from a workspace | all its chunks from the older Lance version; removal time matched the real time to the minute (round 3: 11:04:03 UTC = 7:04 pm VM time). The document JSON stays on disk, and the `workspace_documents` row is recovered from free space |
+| Delete a thread | its chats, flagged hidden (`include = 0`); the thread row is recovered from free space |
+| Delete a workspace | the workspace row (name, slug, created time) and its chats from free space / freelist pages: one chat complete (138k characters), one `partial`; its vector-cache chunks are reported as orphaned |
+| Delete a document from the system | the document row and the old Lance chunks. The **file itself is not recoverable** (see below) |
+
+What did **not** work on NTFS, and why (report this honestly; the FAT16 lab images recovered files
+byte-identical):
+
+- **Deleted files**: the whole volume had only 40 unallocated file records and none belonged to
+  AnythingLLM; Windows reuses freed records at once. The deleted JSON and vector-cache clusters
+  were already overwritten with other data about four minutes after the delete (reused, not zeroed),
+  and phrases from those files appeared 0 times in free clusters. File-system recovery and raw
+  carving therefore found 0 files. This is correct, not a bug.
+- **Freelist alone is not enough**: the first two rounds had 0 freed database pages. The deleted rows
+  sat in unused space inside live pages, which is why `sqlite_deleted.py` scans those too.
+  SQLite overwrites the first 4 bytes of a deleted cell with a free-block header (this wipes the
+  row id and the length); the row is rebuilt from its record header and accepted only if that
+  header's size matches the cell exactly.
+- **Journals**: free-space SQLite journals only keep pre-delete pages if the delete is the last
+  write before shutdown. Only one relevant journal survived (2 intact pages, nothing new), so a
+  journal carver was scoped and not built.
+- A later write can overwrite the end of a deleted row, so some chats come back `partial`
+  (prompt and the start of the reply, no timestamps).
+
 ## Corrections to earlier assumptions (do not regress these)
 
 - **No custom Lance format parser is needed for intact fragments.** `lance.dataset()` refuses a
@@ -102,12 +140,14 @@ Limits measured, all worth reporting:
 4. Re-run the 4 scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image; findings so far are
    from the newer `master` build.
 5. Whether AnythingLLM ever calls LanceDB `optimize()`/prune, which would destroy old versions.
-6. Native installs in VMs (Windows 11 + Ubuntu) for the final evaluation set and disk images.
-   (Windows desktop install **confirmed 21 Oct 2026**: the folder layout, the 12 columns of
-   `workspace_chats`, `journal_mode = delete` and page size 4096 all match Docker, and
-   `detect.py` finds `%APPDATA%\anythingllm-desktop\storage` unaided. Extra folders are
-   cosmetic: `engines/`, `hotdir/`, `logs/`. It hashes ~705 files because `models/` holds the
-   bundled embedder — consider excluding or hashing that separately.)
+6. Native installs in VMs. **Done:** Windows 10 + AnythingLLM Desktop (three NTFS rounds, above).
+   The desktop layout matches Docker, and `detect.py` finds `%APPDATA%\anythingllm-desktop\storage`
+   unaided; hashing skips the bundled `engines/` and `models/` folders (25–30 files instead of ~705).
+   **Not done:** Ubuntu VM (ext4 wipes a deleted file's block pointers, so expect file-system
+   recovery to find little and raw carving to matter more), macOS, and a real Ollama install.
+7. E01 images: `.E01` is in the CLI help but unverified. A `libewf` wheel is tracked in the repo
+   root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
+8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
 
 ## Repo
 
@@ -117,14 +157,33 @@ tracellm/
   cli.py                 entry point                        (Danial)
   image.py, carve.py     disk-image intake + raw Lance carving (Danial)
   parsers/ollama.py                                         (Danial)
-  parsers/anythingllm.py                                    (Yue Heng)
+  parsers/anythingllm.py chats, documents, Lance versions   (Yue Heng; Lance diff + deleted rows by Danial)
   parsers/openwebui.py                                      (Naqib)
-  recovery/sqlite_deleted.py, rebuild.py                    (Emily)
+  recovery/sqlite_deleted.py                                (Emily's area; done by Danial)
+  recovery/rebuild.py                                       (Emily) — still a stub
 experiments/             proofs of concept + results README — NOT the tool, rewrite properly
 ```
 
 `Record` fields: `timestamp, app, type, status, content, source_file, sha256, details`.
-Only `recovery/sqlite_deleted.py` and `recovery/rebuild.py` are still `NotImplementedError` stubs.
+Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_deleted.py` is done
+(freelist pages, unused space in live pages, overwritten cell heads, partial rows).
+
+## How to run
+
+```
+pip install pylance pytsk3
+python -m tracellm.cli <evidence> -o <output dir>
+```
+
+`<evidence>` is an app data folder (or a folder containing several), or a raw disk image
+(`.dd`, `.raw`, or a VMware `-flat.vmdk`). For an image it finds the app folders inside,
+extracts them, recovers deleted files, carves Lance fragments, then runs the parsers. The output
+dir gets `report.html`, `timeline.csv`, and `hashes_before.json` / `hashes_after.json`.
+
+Each module has a self-check: `python -m tracellm.recovery.sqlite_deleted --selftest`,
+`python -m tracellm.image --selftest`, `python -m tracellm.carve --selftest`,
+`python -m tracellm.parsers.anythingllm --selftest`. The SQLite recovery also runs on its own:
+`python -m tracellm.recovery.sqlite_deleted <db> [table ...]`.
 
 Working experiment scripts (all verified against real evidence):
 
