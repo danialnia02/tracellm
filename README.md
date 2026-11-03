@@ -12,6 +12,7 @@ including data the user deleted or cleared.
 | Component | Version |
 |---|---|
 | AnythingLLM | v1.16.1 (Docker image `mintplexlabs/anythingllm:1.16.1`) |
+| AnythingLLM Desktop | Windows 10 VM (VMware, NTFS), free online LLM provider, TRIM off in the guest |
 | Chat model | Any; use whatever model you like. Write down which one you used for each test folder. |
 
 Everyone tests on AnythingLLM v1.16.1 so our results match.
@@ -25,27 +26,34 @@ docker run -d --name anythingllm -p 3001:3001 -v "${PWD}\anythingllm:/app/server
 
 Then open http://localhost:3001. The app's data appears in the `anythingllm` folder.
 
-## Confirmed so far (AnythingLLM v1.16.1)
+## Confirmed so far (AnythingLLM: Docker v1.16.1 / master, and Desktop on a Windows 10 NTFS VM)
 
 | User action | What TraceLLM can still recover |
 |---|---|
-| Delete document | All chunk text from old LanceDB versions + time of deletion |
+| Remove a document from a workspace | All its chunk text from older LanceDB versions, plus the time it was removed |
 | `/reset` chat | Full chats (`workspace_chats.include = 0`, only hidden) |
-| Both | All of the above |
+| Delete a chat thread | The chats (hidden) and the thread row |
+| Delete a workspace | The workspace row (name, slug, created time) and its chats, rebuilt from SQLite free pages or unused page space; some come back `partial` |
+| Delete the files on disk | Docker/FAT16 disk images: files carved back byte-identical. **NTFS VM: not recoverable**, Windows reused the file records and clusters within minutes |
+
+Every recovered record is marked `live`, `hidden` or `deleted_recovered`.
+Not yet verified: Open WebUI, Ollama on a real install, Linux and macOS, E01 images.
 
 ## Who owns what
 
 | Person | Area | Files |
 |---|---|---|
 | Danial | App detection (Win/Linux/macOS), hashing, Ollama, HTML/CSV report, integration | `cli.py`, `parsers/ollama.py` |
-| Yu Heng | AnythingLLM: chats, documents, LanceDB version recovery | `parsers/anythingllm.py` |
-| Naqib | Open WebUI: chats, files, live ChromaDB chunks | `parsers/openwebui.py` |
-| Emily | Deleted SQLite rows, rebuilding documents from chunks | `recovery/` |
+| Yu Heng | AnythingLLM: chats, documents, LanceDB version recovery (version diff is done) | `parsers/anythingllm.py` |
+| Naqib | Open WebUI: chats, files, live ChromaDB chunks (not yet verified) | `parsers/openwebui.py` |
+| Emily | Rebuilding documents from chunks (deleted SQLite rows are done) | `recovery/rebuild.py` (still a stub), `recovery/sqlite_deleted.py` |
 
 ## How the pieces connect
 
-`tracellm <evidence folder>` finds each app's data folder, hashes every file,
-calls each parser's `parse(folder)`, hashes again, then writes the report.
+`tracellm <evidence>` takes an app data folder, or a raw disk image. For an image it first finds
+the app folders inside (`image.py`), extracts them, recovers deleted files and carves Lance
+fragments from free space (`carve.py`). Then it hashes every file, calls each parser's
+`parse(folder)`, hashes again, then writes the report.
 
 Every parser returns a list of `Record` (see `tracellm/record.py`).
 **Don't change `Record` without telling the team.**
@@ -58,10 +66,28 @@ python -m venv .venv
 pip install -e .
 ```
 
+Run the whole tool on a data folder or a raw disk image (`.dd`, `.raw`, VMware `-flat.vmdk`).
+Put the output outside the repo so evidence never gets committed:
+
+```bash
+python -m tracellm.cli path/to/evidence -o path/to/output
+```
+
+Open `report.html` in the output folder, or filter `timeline.csv` for `deleted_recovered`.
+
 Run your own parser on a data folder while developing:
 
 ```bash
 python -m tracellm.parsers.anythingllm path/to/anythingllm/storage
+```
+
+Self-checks (each takes a few seconds):
+
+```bash
+python -m tracellm.recovery.sqlite_deleted --selftest
+python -m tracellm.image --selftest
+python -m tracellm.carve --selftest
+python -m tracellm.parsers.anythingllm --selftest
 ```
 
 ## Rules
