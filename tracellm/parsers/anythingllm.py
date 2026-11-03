@@ -125,8 +125,74 @@ def _parse_documents(folder, records):
         ))
 
 
-def _parse_vector_cache(folder, records):
-    """Orphaned vector-cache JSON — chunk text + vectors survive workspace deletion."""
+def _parse_lance(folder, records):
+    """LanceDB chunks, newest version and every earlier one.
+
+    A Lance table keeps its old versions, so a chunk that is in an earlier version but not in
+    the newest was deleted (its document was removed from the workspace). Those come back as
+    deleted_recovered, stamped with the time the first version without them was written.
+    Returns (every chunk id seen, ids in the newest version). The first stops vector-cache
+    copies being reported twice; the second is None when no Lance table could be read.
+    """
+    seen, live, readable = set(), set(), False
+    root = folder / "lancedb"
+    try:
+        import lance
+    except ImportError:
+        return seen, None
+    for table in sorted(root.glob("*.lance")) if root.is_dir() else []:
+        try:
+            versions = lance.dataset(str(table)).versions()
+        except Exception:
+            continue
+        history = []  # (version, written at, {chunk id: row}), oldest first
+        for v in versions:
+            try:
+                ds = lance.dataset(str(table), version=v["version"])
+                cols = [c for c in ds.schema.names if c != "vector"]
+                rows = ds.to_table(columns=cols).to_pylist()
+            except Exception:
+                continue
+            history.append((v["version"], v["timestamp"].astimezone(timezone.utc),
+                            {r["id"]: r for r in rows}))
+        if not history or history[-1][0] != versions[-1]["version"]:
+            continue  # newest version unreadable: cannot tell live from deleted
+        readable = True
+        life = {}  # chunk id -> [row, first index, last index]
+        for n, (_, _, rows) in enumerate(history):
+            for cid, row in rows.items():
+                life.setdefault(cid, [row, n, n])[2] = n
+        for cid, (row, first, last) in life.items():
+            seen.add(cid)
+            details = {"chunk_id": cid, "title": row.get("title"), "workspace_table": table.stem}
+            if last == len(history) - 1:
+                live.add(cid)
+                status, when = "live", None
+                details["lance_version"] = history[-1][0]
+            else:
+                status, when = "deleted_recovered", history[last + 1][1]
+                details.update(recovered_from=f"LanceDB version {history[last][0]}",
+                               added_at=history[first][1].isoformat(),
+                               removed_in_version=history[last + 1][0])
+            records.append(Record(
+                timestamp=when,
+                app="anythingllm", type="document_chunk", status=status,
+                content=row.get("text") or "",
+                source_file=f"lancedb/{table.name}", sha256="",
+                details=details,
+            ))
+    if root.is_dir() and not any(root.glob("*.lance")):
+        readable = True  # AnythingLLM drops the table when its last document goes
+    return seen, (live if readable else None)
+
+
+def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
+    """Orphaned vector-cache JSON — chunk text + vectors survive workspace deletion.
+
+    A cached chunk that is in no current Lance table is not served by any workspace any more,
+    so it is deleted_recovered. Without a readable LanceDB (lance_live is None) that cannot
+    be told, and the chunk stays live.
+    """
     vc_dir = folder / "vector-cache"
     if not vc_dir.is_dir():
         return
@@ -146,15 +212,18 @@ def _parse_vector_cache(folder, records):
                     continue
                 meta = chunk.get("metadata", {})
                 text = meta.get("text", "")
-                if not text:
+                if not text or chunk.get("id") in skip:
                     continue
+                details = {"chunk_id": chunk.get("id"), "title": meta.get("title")}
+                if lance_live is not None:
+                    details["recovered_from"] = "vector-cache (in no current LanceDB table)"
                 records.append(Record(
                     timestamp=None,
-                    app="anythingllm", type="document_chunk", status="live",
+                    app="anythingllm", type="document_chunk",
+                    status="live" if lance_live is None else "deleted_recovered",
                     content=text,
                     source_file=f"vector-cache/{f.name}", sha256="",
-                    details={"chunk_id": chunk.get("id"),
-                             "title": meta.get("title")},
+                    details=details,
                 ))
 
 
@@ -168,11 +237,42 @@ def parse(folder: str) -> list[Record]:
         _parse_deleted_rows(db_path, records)
         _parse_events(db_path, records)
     _parse_documents(folder, records)
-    _parse_vector_cache(folder, records)
+    seen, live = _parse_lance(folder, records)
+    _parse_vector_cache(folder, records, seen, live)
+    return records
+
+
+def _selftest():
+    import tempfile
+
+    import pyarrow as pa
+    import lance
+
+    def chunks(*names):
+        return pa.table({"id": [f"id-{n}" for n in names], "title": [n.upper() for n in names],
+                         "text": [f"text of {n}" for n in names]})
+
+    with tempfile.TemporaryDirectory() as tmp:
+        table = Path(tmp) / "lancedb" / "ws.lance"
+        lance.write_dataset(chunks("a", "b"), str(table))
+        lance.write_dataset(chunks("a"), str(table), mode="overwrite")  # b's document removed
+        got = {r.details["chunk_id"]: r for r in _lance_only(tmp)}
+        assert got["id-a"].status == "live", got
+        assert got["id-b"].status == "deleted_recovered" and got["id-b"].content == "text of b"
+        assert got["id-b"].timestamp is not None and got["id-b"].details["removed_in_version"] == 2
+    print("selftest ok")
+
+
+def _lance_only(folder):
+    records = []
+    _parse_lance(Path(folder), records)
     return records
 
 
 if __name__ == "__main__":
     import sys
-    for r in parse(sys.argv[1]):
-        print(f"[{r.status}] {r.type}: {r.content[:80]}")
+    if "--selftest" in sys.argv:
+        _selftest()
+    else:
+        for r in parse(sys.argv[1]):
+            print(f"[{r.status}] {r.type}: {r.content[:80]}")
