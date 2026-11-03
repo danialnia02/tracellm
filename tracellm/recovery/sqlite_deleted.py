@@ -103,8 +103,8 @@ def local_size(payload_len, usable):
 def parse_cell(db, p, ncols, page_size, usable):
     """Try to read a table-leaf cell at offset p.
 
-    Returns (rowid, values, cell_bytes) or None. All validation happens before overflow pages
-    are touched, so the common failure costs only a few byte reads.
+    Returns (rowid, values, cell_bytes, partial) or None. All validation happens before
+    overflow pages are touched, so the common failure costs only a few byte reads.
     """
     try:
         payload_len, i = varint(db, p)
@@ -124,15 +124,16 @@ def parse_cell(db, p, ncols, page_size, usable):
             return None
 
         got = _values(db, i, b"", payload_len, header_len, types, page_size, usable)
-        return got and (rowid, got[0], (i - p) + got[1])
+        return got and (rowid, got[0], (i - p) + got[1], got[2])
     except (IndexError, TypeError, struct.error):
         return None
 
 
 def _values(db, i, lead, payload_len, header_len, types, page_size, usable):
     """Decode a cell's column values. The payload starts at db[i], after `lead` (bytes that
-    were lost and are put back). Follows overflow pages. Returns (values, bytes read from i)
-    or None if the row is incomplete (chain broken or a page reused)."""
+    were lost and are put back). Follows overflow pages. Returns (values, bytes read from i,
+    partial). If the chain breaks (a page was reused, or a freelist trunk page lost its link)
+    the row is still valid, so what the cell and the intact pages hold comes back as partial."""
     n_local = local_size(payload_len, usable)
     used = n_local - len(lead)
     payload = bytearray(lead) + db[i:i + used]
@@ -142,25 +143,29 @@ def _values(db, i, lead, payload_len, header_len, types, page_size, usable):
         pages_total = len(db) // page_size
         while len(payload) < payload_len:
             if not 0 < ptr <= pages_total:
-                return None
+                break
             base = (ptr - 1) * page_size
             take = min(payload_len - len(payload), usable - 4)
             payload += db[base + 4:base + 4 + take]
             ptr = int.from_bytes(db[base:base + 4], "big")
     if len(payload) != payload_len:
-        return None
+        return _decode_prefix(payload, header_len, types), used, True
     k, values = header_len, []
     for t in types:
         n = serial_len(t)
         values.append(decode_value(t, payload[k:k + n]))
         k += n
-    return values, used
+    return values, used, False
 
 
 def _partial(db, q, avail, lead, header_len, types):
     """Decode what is left of a cell whose tail was overwritten: only the first `avail` bytes
-    from db[q] are still the deleted row's. Cut-off text is kept, later columns become None."""
-    payload = bytes(lead) + db[q:q + avail]
+    from db[q] are still the deleted row's."""
+    return _decode_prefix(bytes(lead) + db[q:q + avail], header_len, types)
+
+
+def _decode_prefix(payload, header_len, types):
+    """Decode the columns that fit in `payload`. Cut-off text is kept, later columns are None."""
     k, values = header_len, []
     for t in types:
         n = serial_len(t)
@@ -217,9 +222,7 @@ def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
             if int.from_bytes(db[q - 2:q], "big") != 4 + used:
                 continue
             if end is None or q + used <= end:
-                got = _values(db, q, lead, payload_len, header_len, types, page_size, usable)
-                if got:
-                    return got[0], got[1], False
+                return _values(db, q, lead, payload_len, header_len, types, page_size, usable)
             elif end - q >= header_len - len(lead):
                 return _partial(db, q, end - q, lead, header_len, types), used, True
         except (IndexError, TypeError, struct.error):
@@ -302,14 +305,14 @@ def recover(db_path, tables=None):
         for pg, p, end, where in regions:
             while p < end:
                 hit = parse_cell(db, p, len(cols), page_size, usable)
-                rowid, partial = (hit[0], False) if hit and p + hit[2] <= end else (None, False)
+                rowid, partial = (hit[0], hit[3]) if hit and p + hit[2] <= end else (None, False)
                 if rowid is None:
                     hit = parse_headless(db, p, len(cols), alias_at, page_size, usable, end)
                     if not hit:
                         p += 1
                         continue
                     hit, partial = (None, *hit[:2]), hit[2]
-                _, values, size = hit
+                values, size = hit[1], hit[2]
                 p += size
                 if rowid is None and not any(isinstance(v, str) and v.strip("\x00") for v in values):
                     continue  # a headless "row" with no real text is zeroed space, not data
