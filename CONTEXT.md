@@ -214,3 +214,49 @@ Deps: `pylance`, `pytsk3` (both install cleanly on Windows via pip).
 - Scenario procedure: snapshot/copy the storage folder, start container, perform ONE action, stop
   container, analyse. Restore the copy before the next scenario.
 - Never commit real evidence or "SIT Restricted" material to the repo; use made-up test documents.
+
+## Exact versions (as of 4 Nov 2026)
+
+Read from the machines themselves, not from memory. Put these in the report's evaluation setup.
+
+**Where TraceLLM runs (host)**
+
+| Item | Version |
+|---|---|
+| OS | Windows 11 Home 23H2, build 22631.6199 (the registry label says "Windows 10 Home"; build 22631 is Windows 11) |
+| Python | 3.10.11, 64-bit |
+| pylance (module `lance`) | 13.0.0 |
+| pyarrow / numpy / lance-namespace | 25.0.1 / 2.2.6 / 0.11.1 |
+| pytsk3 (The Sleuth Kit bindings) | 20260715 |
+| SQLite inside Python (`sqlite3`) | 3.40.1 |
+| git / Docker | 2.46.0.windows.1 / 29.9.2 |
+| VMware Workstation | 26.0.1 build-25688693, virtual hardware version 22 |
+
+`pyproject.toml` lists `lancedb`, but it is not installed and nothing uses it; the code uses `lance`
+(pylance). None of the dependencies are pinned yet.
+
+**Windows test VM (the NTFS images)**
+
+| Item | Version |
+|---|---|
+| Guest OS | Windows 10 x64, servicing version 10.0.19041.6449 (confirm the edition with `winver`) |
+| Virtual machine | 2 vCPU, 4096 MB RAM, 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
+| TRIM | off in the guest (`fsutil behavior set DisableDeleteNotify 1`) |
+| AnythingLLM Desktop | 1.19.0 (product version of `AnythingLLM.exe`) |
+| LLM / embedder | free online LLM provider (provider and model name: to be filled in); the app's built-in embedder |
+| Database | `anythingllm.db` last written by SQLite 3.41.2, page size 4096, `journal_mode = delete` |
+| LanceDB tables | Lance data storage version 2.0 |
+| Raw image export | `vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image |
+
+**Docker evidence (Sept 2026)**
+
+| Item | Version |
+|---|---|
+| AnythingLLM | Docker `master` build of 16 Sep 2026; the pinned `mintplexlabs/anythingllm:1.16.1` has not been re-tested |
+| Database / Lance | SQLite 3.41.2 last writer, Lance data storage version 2.0 (same as Desktop) |
+| Chat model | LM Studio with `qwen2.5-coder-14b` |
+
+**FAT16 lab images**: built by `experiments/make_test_image.sh` in an `alpine` Docker container
+with `mtools` and `dosfstools` from `apk`. The alpine and package versions were not pinned.
+
+**Not installed or not tested**: Ollama (not on the host), Open WebUI, Ubuntu, macOS.
