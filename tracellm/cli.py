@@ -170,10 +170,13 @@ def write_html(records, hash_before, hash_after, path):
                 '<th>Content</th><th>Source</th></tr></thead><tbody>')
             for r in other_recs:
                 ts = r.timestamp.strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else ""
+                note = (r.details or {}).get("attachment")
+                note_html = (f'<div style="color:#8b949e;font-size:.8rem">{_esc(note)}</div>'
+                             if note else "")
                 parts.append(
                     f'<tr class="{r.status}"><td>{ts}</td><td>{r.type}</td>'
                     f'<td><span class="badge {r.status}">{r.status}</span></td>'
-                    f'<td class="content">{_esc(r.content[:300])}</td>'
+                    f'<td class="content">{note_html}{_esc(r.content[:300])}</td>'
                     f'<td>{r.source_file}</td></tr>')
             parts.append('</tbody></table></details>')
 

@@ -106,22 +106,47 @@ def _parse_events(db_path, records):
         ))
 
 
+def _attached_documents(folder):
+    """{document file name: [workspace names]} for documents attached to a workspace right now,
+    or None when the database cannot be read (then attachment is not reported)."""
+    db_path = folder / "anythingllm.db"
+    if not db_path.is_file():
+        return None
+    try:
+        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        rows = db.execute("SELECT d.docpath, w.name FROM workspace_documents d "
+                          "LEFT JOIN workspaces w ON w.id = d.workspaceId").fetchall()
+    except sqlite3.Error:
+        return None
+    attached = {}
+    for docpath, workspace in rows:
+        attached.setdefault(Path(docpath or "").name, []).append(workspace or "?")
+    return attached
+
+
 def _parse_documents(folder, records):
-    """Orphaned document JSON files — survive even after workspace deletion."""
+    """Document JSON files in custom-documents. A file can stay on disk after the document was
+    removed from its workspace, so each one says whether a workspace still holds it."""
     docs_dir = folder / "documents" / "custom-documents"
     if not docs_dir.is_dir():
         return
+    attached = _attached_documents(folder)
     for f in sorted(docs_dir.glob("*.json")):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
+        details = {"title": data.get("title"), "doc_source": data.get("docSource")}
+        if attached is not None:
+            workspaces = attached.get(f.name)
+            details["attachment"] = (f"attached to workspace: {', '.join(workspaces)}"
+                                     if workspaces else "on disk, not attached to any workspace")
         records.append(Record(
             timestamp=None,
             app="anythingllm", type="document", status="live",
             content=data.get("pageContent", ""),
             source_file=f"documents/custom-documents/{f.name}", sha256="",
-            details={"title": data.get("title"), "doc_source": data.get("docSource")},
+            details=details,
         ))
 
 
