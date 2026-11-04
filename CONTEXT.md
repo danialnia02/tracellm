@@ -239,7 +239,7 @@ Read from the machines themselves, not from memory. Put these in the report's ev
 
 | Item | Version |
 |---|---|
-| Guest OS | Windows 10 Home x64, servicing version 10.0.19041.6449 (exact build to confirm with `winver`) |
+| Guest OS | Windows 10 Home x64, 22H2, OS build 19045.6456 (from `winver`) |
 | Virtual machine | 2 vCPU, 4096 MB RAM, 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
 | TRIM | off in the guest (`fsutil behavior set DisableDeleteNotify 1`) |
 | AnythingLLM Desktop | 1.19.0 (product version of `AnythingLLM.exe`) |
