@@ -360,24 +360,27 @@ def _selftest():
             assert (got["id"], got["thread"], got["prompt"], got["response"], got["score"],
                     got["include"]) == (i, thread, prompt, response, score, include), i
         assert 7 not in found, "live row must not be reported as deleted"
-    for later_insert in (False, True):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = str(Path(tmp) / "g.db")
-            con = sqlite3.connect(path)
-            con.execute("pragma secure_delete=off")
-            con.execute("create table t (id integer primary key, a text, b text)")
-            for i in range(1, 5):
-                con.execute("insert into t values (?,?,?)", (i, f"first {i} " + "p" * 60, "q" * 300))
-            con.commit()
-            con.execute("delete from t where id = 4")  # newest cell: stays in the page's gap
-            if later_insert:
-                con.execute("insert into t values (9, 'new', ?)", ("n" * 150,))
-            con.commit()
-            con.close()
-            [row] = recover(path, ["t"])
-            assert row["values"]["a"] == "first 4 " + "p" * 60, row
-            assert row["partial"] == later_insert, row
-            assert (row["values"]["b"] == "q" * 300) == (not later_insert), row
+    with tempfile.TemporaryDirectory() as tmp:
+        path = str(Path(tmp) / "g.db")
+        con = sqlite3.connect(path)
+        con.execute("pragma secure_delete=off")  # some builds (Ubuntu) default to on
+        con.execute("create table t (id integer primary key, a text, b text)")
+        for i in range(1, 5):
+            con.execute("insert into t values (?,?,?)", (i, f"first {i} " + "p" * 60, "q" * 300))
+        con.commit()
+        con.execute("delete from t where id = 4")  # newest cell: its bytes stay in the page's gap
+        con.commit()
+        con.close()
+        [row] = recover(path, ["t"])
+        assert row["values"]["a"] == "first 4 " + "p" * 60 and row["values"]["b"] == "q" * 300, row
+        assert not row["partial"], row
+        # a later write over the row's tail is simulated by cutting the region short; where
+        # SQLite puts a new cell differs between versions, so the test does not rely on it
+        db = Path(path).read_bytes()
+        at = db.find(b"first 4 ")
+        q = next(q for q in range(at - 16, at) if parse_headless(db, q, 3, 0, 4096, 4096))
+        values, _, partial = parse_headless(db, q, 3, 0, 4096, 4096, end=at + 100)
+        assert partial and values[1] == "first 4 " + "p" * 60 and values[2] == "q" * 32, values
     assert varint(b"\x81\x00", 0) == (128, 2)
     assert local_size(100, 4096) == 100
     assert local_size(9000, 4096) < 4061

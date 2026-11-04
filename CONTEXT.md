@@ -143,8 +143,12 @@ byte-identical):
 6. Native installs in VMs. **Done:** Windows 10 + AnythingLLM Desktop (three NTFS rounds, above).
    The desktop layout matches Docker, and `detect.py` finds `%APPDATA%\anythingllm-desktop\storage`
    unaided; hashing skips the bundled `engines/` and `models/` folders (25–30 files instead of ~705).
-   **Not done:** Ubuntu VM (ext4 wipes a deleted file's block pointers, so expect file-system
-   recovery to find little and raw carving to matter more), macOS, and a real Ollama install.
+   **Ubuntu 26.04.1 (4-5 Nov 2026), partly done:** the install works (`pip install -e .` with the
+   pinned versions), live detection finds `~/.config/anythingllm-desktop/storage` unaided (44 files
+   hashed, 100 records), and the folder layout matches Windows. **Still to do on Ubuntu:** the
+   ext4 deletion round (ext4 wipes a deleted file's block pointers, so expect file-system
+   recovery to find little and raw carving to matter more). **Not done:** macOS (dropped to last
+   priority) and a real Ollama install.
 7. E01 images: `.E01` is in the CLI help but unverified. A `libewf` wheel is tracked in the repo
    root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
 8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
@@ -259,4 +263,17 @@ because nothing used it. If a pin fails to install on another OS, relax it and r
 **FAT16 lab images**: built by `experiments/make_test_image.sh` in an `alpine` Docker container
 with `mtools` and `dosfstools` from `apk`. The alpine and package versions were not pinned.
 
-**Not installed or not tested**: Ollama (not on the host), Open WebUI, Ubuntu, macOS.
+**Ubuntu VM (Linux test)**
+
+| Item | Version |
+|---|---|
+| OS | Ubuntu 26.04.1 LTS, VMware virtual machine |
+| Python | 3.14.4 (a venv; `pip install -e .` pulled pylance 13.0.0 `cp310-abi3`, pytsk3 20260715 `cp314`, pyarrow 26.0.1, numpy 2.5.4) |
+| SQLite inside Python | 3.46.1, built with `SECURE_DELETE` (the default is on, which zeroes deleted data; the tests turn it off) |
+| AnythingLLM Desktop | AppImage (needs `libfuse2`); data in `~/.config/anythingllm-desktop/storage` |
+
+The `sqlite_deleted` selftest builds its test data with the system SQLite, so it must not depend
+on where a given SQLite version places a new cell (it failed on 3.46.1 until it was made
+independent of that).
+
+**Not installed or not tested**: Ollama (not on the host), Open WebUI, macOS.
