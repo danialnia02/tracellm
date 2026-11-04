@@ -232,8 +232,8 @@ Read from the machines themselves, not from memory. Put these in the report's ev
 | git / Docker | 2.46.0.windows.1 / 29.9.2 |
 | VMware Workstation | 26.0.1 build-25688693, virtual hardware version 22 |
 
-`pyproject.toml` lists `lancedb`, but it is not installed and nothing uses it; the code uses `lance`
-(pylance). None of the dependencies are pinned yet.
+`pyproject.toml` pins `pylance==13.0.0` (module `lance`) and `pytsk3==20260715`; `lancedb` was removed
+because nothing used it. If a pin fails to install on another OS, relax it and record the version here.
 
 **Windows test VM (the NTFS images)**
 
