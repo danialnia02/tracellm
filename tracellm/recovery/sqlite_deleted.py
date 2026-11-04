@@ -374,13 +374,23 @@ def _selftest():
         [row] = recover(path, ["t"])
         assert row["values"]["a"] == "first 4 " + "p" * 60 and row["values"]["b"] == "q" * 300, row
         assert not row["partial"], row
-        # a later write over the row's tail is simulated by cutting the region short; where
-        # SQLite puts a new cell differs between versions, so the test does not rely on it
-        db = Path(path).read_bytes()
-        at = db.find(b"first 4 ")
-        q = next(q for q in range(at - 16, at) if parse_headless(db, q, 3, 0, 4096, 4096))
-        values, _, partial = parse_headless(db, q, 3, 0, 4096, 4096, end=at + 100)
-        assert partial and values[1] == "first 4 " + "p" * 60 and values[2] == "q" * 32, values
+    # Whether SQLite overwrites a deleted cell's head, and where it puts the next cell, differs
+    # between versions, so the damaged-head cases are built by hand instead of by SQLite.
+    def enc(n):  # varint for 0 <= n < 16384
+        return bytes([n]) if n < 128 else bytes([0x80 | n >> 7, n & 0x7F])
+
+    a, b = b"first 4 " + b"p" * 60, b"q" * 300
+    header = b"".join(enc(t) for t in (0, 2 * len(a) + 13, 2 * len(b) + 13))
+    payload_len = len(header) + 1 + len(a) + len(b)
+    # a free-block header (next block, size) over the cell's first 4 bytes; header length lost
+    page = bytes(100) + (0).to_bytes(2, "big") + (3 + payload_len).to_bytes(2, "big") + header + a + b
+    q = 104
+    values, _, partial = parse_headless(page, q, 3, 0, 4096, 4096)
+    assert values == [None, a.decode(), b.decode()] and not partial, values
+    # a later write over the tail: the region ends inside column b
+    cut = q + len(header) + len(a) + 32
+    values, _, partial = parse_headless(page, q, 3, 0, 4096, 4096, end=cut)
+    assert partial and values[1] == a.decode() and values[2] == "q" * 32, values
     assert varint(b"\x81\x00", 0) == (128, 2)
     assert local_size(100, 4096) == 100
     assert local_size(9000, 4096) < 4061
