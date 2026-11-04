@@ -153,6 +153,15 @@ byte-identical):
    root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
 8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
 
+## Known gaps (to do)
+
+- `sqlite_deleted.py`: a deleted row whose head is intact but whose tail was overwritten by a later
+  write is dropped, not returned as `partial`. `recover()` only accepts a cell that fits inside the
+  unused region, and `parse_headless` needs the free-block header in front. The app's own SQLite
+  (3.41.2) overwrites the head, so the AnythingLLM evidence is not affected, but a SQLite build that
+  leaves the head intact would hide such rows. Fix: when `parse_cell` succeeds but runs past the
+  region end, decode what is inside the region with `_decode_prefix` and flag it partial.
+
 ## Repo
 
 ```
