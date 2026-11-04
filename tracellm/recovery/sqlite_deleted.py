@@ -100,11 +100,13 @@ def local_size(payload_len, usable):
     return k if k <= x else m
 
 
-def parse_cell(db, p, ncols, page_size, usable):
+def parse_cell(db, p, ncols, page_size, usable, limit=None):
     """Try to read a table-leaf cell at offset p.
 
     Returns (rowid, values, cell_bytes, partial) or None. All validation happens before
     overflow pages are touched, so the common failure costs only a few byte reads.
+    If the cell runs past `limit` (a later write landed on its tail but its head survived),
+    the part before `limit` is returned as a partial row.
     """
     try:
         payload_len, i = varint(db, p)
@@ -122,6 +124,13 @@ def parse_cell(db, p, ncols, page_size, usable):
             return None
         if header_len + sum(serial_len(t) for t in types) != payload_len:
             return None
+
+        n_local = local_size(payload_len, usable)
+        used = n_local + (4 if n_local < payload_len else 0)
+        if limit is not None and i + used > limit:
+            if limit - i < header_len:
+                return None
+            return rowid, _partial(db, i, limit - i, b"", header_len, types), limit - p, True
 
         got = _values(db, i, b"", payload_len, header_len, types, page_size, usable)
         return got and (rowid, got[0], (i - p) + got[1], got[2])
@@ -231,7 +240,8 @@ def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
 
 
 def _tables(con):
-    """{table: (columns, rowid_alias_column_or_None)} for ordinary rowid tables."""
+    """{table: (columns, rowid_alias_column_or_None, [(declared type, not null)])} for
+    ordinary rowid tables."""
     out = {}
     for name, sql in con.execute("select name, sql from sqlite_master where type='table'"):
         if name.startswith("sqlite_") or (sql or "").upper().startswith("CREATE VIRTUAL"):
@@ -239,8 +249,39 @@ def _tables(con):
         info = con.execute(f'pragma table_info("{name}")').fetchall()
         pks = [r for r in info if r[5]]
         alias = pks[0][1] if len(pks) == 1 and pks[0][2].upper() == "INTEGER" else None
-        out[name] = ([r[1] for r in info], alias)
+        out[name] = ([r[1] for r in info], alias, [((r[2] or "").upper(), bool(r[3])) for r in info])
     return out
+
+
+def _fits(values, decls, alias_at, partial):
+    """Do the decoded values fit the column declarations?
+
+    SQLite would accept any value in any column, but the apps we read always write the
+    declared type, so a TEXT column holding a blob or a NOT NULL column holding NULL means
+    the bytes were never a row of this table. Columns lost from a partial row may be NULL.
+    """
+    for n, (v, (decl, notnull)) in enumerate(zip(values, decls)):
+        if v is None:
+            if notnull and n != alias_at and not partial:
+                return False
+            continue
+        if "INT" in decl or decl == "BOOLEAN":
+            ok = isinstance(v, int)
+        elif any(k in decl for k in ("CHAR", "CLOB", "TEXT")):
+            ok = isinstance(v, str)
+        elif any(k in decl for k in ("REAL", "FLOA", "DOUB")):
+            ok = isinstance(v, (int, float))
+        else:
+            ok = True  # BLOB, DATETIME, NUMERIC...: no fixed storage class
+        if not ok:
+            return False
+    return True
+
+
+def _completeness(hit):
+    """Rank two copies of one row: a whole row beats a partial one, then more text wins."""
+    return (not hit["partial"],
+            sum(len(v) for v in hit["values"].values() if isinstance(v, (str, bytes))))
 
 
 def _text(values):
@@ -294,38 +335,59 @@ def recover(db_path, tables=None):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     schema = _tables(con)
     results = []
-    for table, (cols, alias) in schema.items():
+    for table, (cols, alias, decls) in schema.items():
         if tables and table not in tables:
             continue
         live = {tuple(r) for r in con.execute(f'select * from "{table}"')}
         live_ids = {r[0] for r in con.execute(f'select rowid from "{table}"')}
         live_text = {_text(r) for r in live}
         alias_at = cols.index(alias) if alias else None
-        seen, found = set(), []
+        seen, found = {}, []  # row key -> index in found
         for pg, p, end, where in regions:
             while p < end:
-                hit = parse_cell(db, p, len(cols), page_size, usable)
-                rowid, partial = (hit[0], hit[3]) if hit and p + hit[2] <= end else (None, False)
-                if rowid is None:
+                hit = parse_cell(db, p, len(cols), page_size, usable, end)
+                rowid, partial = (hit[0], hit[3]) if hit else (None, False)
+                # a cell cut off at `end` is only a fallback: a headless read may fit better
+                cut = hit if partial else None
+                if rowid is None or cut:
                     hit = parse_headless(db, p, len(cols), alias_at, page_size, usable, end)
-                    if not hit:
+                    if hit:
+                        rowid, partial, cut = None, hit[2], None
+                        hit = (None, *hit[:2])
+                    elif cut:
+                        hit = cut
+                    else:
                         p += 1
                         continue
-                    hit, partial = (None, *hit[:2]), hit[2]
                 values, size = hit[1], hit[2]
-                p += size
-                if rowid is None and not any(isinstance(v, str) and v.strip("\x00") for v in values):
-                    continue  # a headless "row" with no real text is zeroed space, not data
+                if cut:
+                    # its claimed length reaches past `end`, so it says nothing about the bytes
+                    # in between: other rows may still start inside it
+                    size = 1
                 if alias:
                     values[alias_at] = rowid
+                if not _fits(values, decls, alias_at, partial):
+                    p += 1  # not a row of this table: keep scanning from the next byte
+                    continue
+                p += size
+                if (rowid is None or partial) and \
+                        not any(isinstance(v, str) and v.strip("\x00") for v in values):
+                    continue  # a headless or cut-off "row" with no real text is not evidence
                 # without a rowid, an older copy of a live row is recognised by its text
                 key = rowid if rowid is not None else _text(values)
-                if key in seen or rowid in live_ids or tuple(values) in live \
+                if rowid in live_ids or tuple(values) in live \
                         or (rowid is None and _text(values) in live_text):
                     continue
-                seen.add(key)
-                found.append({"table": table, "rowid": rowid, "page": pg, "where": where,
-                              "partial": partial, "values": dict(zip(cols, values))})
+                hit = {"table": table, "rowid": rowid, "page": pg, "where": where,
+                       "partial": partial, "values": dict(zip(cols, values))}
+                if key in seen:
+                    # the same row can survive more than once; keep the most complete copy
+                    n = seen[key]
+                    if _completeness(hit) > _completeness(found[n]):
+                        found[n] = hit
+                    continue
+                seen[key] = len(found)
+                found.append(hit)
         # a headless copy of a row already recovered with its rowid is the same row
         with_id = {_text(list(r["values"].values())) for r in found if r["rowid"] is not None}
         results += [r for r in found if r["rowid"] is not None

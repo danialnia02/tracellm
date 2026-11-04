@@ -1,6 +1,7 @@
 """AnythingLLM chats, documents and LanceDB chunks (incl. old versions). Owner: Yu Heng."""
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,9 +14,11 @@ def _ts(ms):
     if not ms:
         return None
     try:
-        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc)
-    except (ValueError, OSError):
+        t = datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc)
+    except (ValueError, OSError, OverflowError):
         return None
+    # a recovered row can carry damaged bytes; a time outside this range is not a real one
+    return t if 2000 <= t.year <= 2100 else None
 
 
 def _chat_records(row, status, records, extra=None):
@@ -33,7 +36,7 @@ def _chat_records(row, status, records, extra=None):
     # response
     resp = row["response"] or ""
     try:
-        resp_data = json.loads(resp)
+        resp_data = json.loads(resp, strict=False)  # tolerate damaged bytes in recovered rows
         text = resp_data.get("text", resp)
         sources = resp_data.get("sources", [])
     except (json.JSONDecodeError, TypeError):
@@ -48,19 +51,50 @@ def _chat_records(row, status, records, extra=None):
     ))
 
 
-def _parse_chats(db_path, records):
+def _connect(db_path):
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
-    for row in db.execute("SELECT * FROM workspace_chats ORDER BY createdAt"):
-        _chat_records(row, "live" if row["include"] else "hidden", records)
+    return db
+
+
+def _parse_chats(db_path, records):
+    with closing(_connect(db_path)) as db:
+        for row in db.execute("SELECT * FROM workspace_chats ORDER BY createdAt"):
+            _chat_records(row, "live" if row["include"] else "hidden", records)
+
+
+def _parse_structure(db_path, records):
+    """Live workspaces, threads and document attachments: names and ids the report needs to
+    label chats and documents, and when each was created."""
+    with closing(_connect(db_path)) as db:
+        for v in db.execute("SELECT * FROM workspaces"):
+            records.append(Record(
+                timestamp=_ts(v["createdAt"]), app="anythingllm", type="event", status="live",
+                content=f"workspace: {v['name']}", source_file="anythingllm.db", sha256="",
+                details={"kind": "workspace", "workspace_id": v["id"], "slug": v["slug"]}))
+        for v in db.execute("SELECT * FROM workspace_threads"):
+            records.append(Record(
+                timestamp=_ts(v["createdAt"]), app="anythingllm", type="event", status="live",
+                content=f"thread: {v['name']}", source_file="anythingllm.db", sha256="",
+                details={"kind": "thread", "thread_id": v["id"], "slug": v["slug"],
+                         "workspace_id": v["workspace_id"]}))
+        for v in db.execute("SELECT * FROM workspace_documents"):
+            records.append(Record(
+                timestamp=_ts(v["createdAt"]), app="anythingllm", type="document", status="live",
+                content=v["filename"] or "", source_file="anythingllm.db", sha256="",
+                details={"doc_id": v["docId"], "doc_path": v["docpath"],
+                         "workspace_id": v["workspaceId"]}))
 
 
 def _parse_deleted_chats(db_path, records):
     """Chats the user deleted: rows left in freelist pages or in unused space of live pages."""
     for hit in recover(str(db_path), ["workspace_chats"]):
-        _chat_records(hit["values"], "deleted_recovered", records,
-                      {"recovered_from": f"{hit['where']} page {hit['page']}",
-                       "partial": hit["partial"]})
+        extra = {"recovered_from": f"{hit['where']} page {hit['page']}",
+                 "partial": hit["partial"]}
+        if _ts(hit["values"]["createdAt"]) is None:
+            # the row structure checked out but its time did not: some bytes were overwritten
+            extra.update(partial=True, damaged="createdAt unreadable")
+        _chat_records(hit["values"], "deleted_recovered", records, extra)
 
 
 def _parse_deleted_rows(db_path, records):
@@ -73,7 +107,7 @@ def _parse_deleted_rows(db_path, records):
                      "workspace_id": v["workspaceId"]}
         elif hit["table"] == "workspaces":
             rtype, content = "event", f"workspace: {v['name']}"
-            extra = {"kind": "workspace", "slug": v["slug"]}
+            extra = {"kind": "workspace", "workspace_id": v["id"], "slug": v["slug"]}
         else:
             rtype, content = "event", f"thread: {v['name']}"
             extra = {"kind": "thread", "slug": v["slug"], "thread_id": v["id"],
@@ -89,21 +123,20 @@ def _parse_deleted_rows(db_path, records):
 
 
 def _parse_events(db_path, records):
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    for row in db.execute("SELECT * FROM event_logs ORDER BY occurredAt"):
-        meta = {}
-        try:
-            meta = json.loads(row["metadata"]) if row["metadata"] else {}
-        except json.JSONDecodeError:
-            pass
-        records.append(Record(
-            timestamp=_ts(row["occurredAt"]),
-            app="anythingllm", type="event", status="live",
-            content=row["event"],
-            source_file="anythingllm.db", sha256="",
-            details=meta,
-        ))
+    with closing(_connect(db_path)) as db:
+        for row in db.execute("SELECT * FROM event_logs ORDER BY occurredAt"):
+            meta = {}
+            try:
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+            except json.JSONDecodeError:
+                pass
+            records.append(Record(
+                timestamp=_ts(row["occurredAt"]),
+                app="anythingllm", type="event", status="live",
+                content=row["event"],
+                source_file="anythingllm.db", sha256="",
+                details=meta,
+            ))
 
 
 def _parse_documents(folder, records):
@@ -230,15 +263,23 @@ def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
 def parse(folder: str) -> list[Record]:
     folder = Path(folder)
     records = []
+
+    def step(fn, *args):
+        """Run one extraction step; a step that fails (e.g. a table another AnythingLLM
+        version lacks) is reported and skipped instead of losing every other record."""
+        try:
+            return fn(*args)
+        except Exception as e:
+            print(f"      warning: AnythingLLM step {fn.__name__} skipped ({e})")
+
     db_path = folder / "anythingllm.db"
     if db_path.is_file():
-        _parse_chats(db_path, records)
-        _parse_deleted_chats(db_path, records)
-        _parse_deleted_rows(db_path, records)
-        _parse_events(db_path, records)
-    _parse_documents(folder, records)
-    seen, live = _parse_lance(folder, records)
-    _parse_vector_cache(folder, records, seen, live)
+        for fn in (_parse_chats, _parse_structure, _parse_deleted_chats, _parse_deleted_rows,
+                   _parse_events):
+            step(fn, db_path, records)
+    step(_parse_documents, folder, records)
+    seen, live = step(_parse_lance, folder, records) or (set(), None)
+    step(_parse_vector_cache, folder, records, seen, live)
     return records
 
 
