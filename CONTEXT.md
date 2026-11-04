@@ -239,11 +239,11 @@ Read from the machines themselves, not from memory. Put these in the report's ev
 
 | Item | Version |
 |---|---|
-| Guest OS | Windows 10 x64, servicing version 10.0.19041.6449 (confirm the edition with `winver`) |
+| Guest OS | Windows 10 Home x64, servicing version 10.0.19041.6449 (exact build to confirm with `winver`) |
 | Virtual machine | 2 vCPU, 4096 MB RAM, 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
 | TRIM | off in the guest (`fsutil behavior set DisableDeleteNotify 1`) |
 | AnythingLLM Desktop | 1.19.0 (product version of `AnythingLLM.exe`) |
-| LLM / embedder | free online LLM provider (provider and model name: to be filled in); the app's built-in embedder |
+| LLM / embedder | OpenRouter, model "cohere: north mini code"; the app's built-in embedder |
 | Database | `anythingllm.db` last written by SQLite 3.41.2, page size 4096, `journal_mode = delete` |
 | LanceDB tables | Lance data storage version 2.0 |
 | Raw image export | `vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image |

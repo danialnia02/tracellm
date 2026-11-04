@@ -12,7 +12,7 @@ including data the user deleted or cleared.
 | Component | Version |
 |---|---|
 | AnythingLLM | v1.16.1 (Docker image `mintplexlabs/anythingllm:1.16.1`) |
-| AnythingLLM Desktop | 1.19.0 in a Windows 10 (10.0.19041) VMware VM, NTFS, free online LLM provider, TRIM off in the guest |
+| AnythingLLM Desktop | 1.19.0 in a Windows 10 Home (10.0.19041) VMware VM, NTFS, OpenRouter (cohere: north mini code), TRIM off in the guest |
 | Tool runs on | Windows 11 23H2 (22631), Python 3.10.11, pylance 13.0.0, pytsk3 20260715 |
 | SQLite | the app wrote its database with SQLite 3.41.2; our tools read it with Python's SQLite 3.40.1 |
 
