@@ -111,6 +111,30 @@ byte-identical):
 - A later write can overwrite the end of a deleted row, so some chats come back `partial`
   (prompt and the start of the reply, no timestamps).
 
+## Proven findings (Open WebUI v0.13.0, Docker, 5 Nov 2026)
+
+Image `ghcr.io/open-webui/open-webui:v0.13.0` (digest `sha256:2272b0fb7c8783a016bcc179abb467cfa34590c99c5e6560fe0e9155b4820a09`),
+data bind-mounted to a host folder, OpenRouter as the LLM, admin account created by hand. Evidence is
+copied after a clean `docker stop` at the end of each step (`s0` baseline, then `s1`-`s4`, each adding
+one action). Open WebUI runs SQLite in **WAL mode**, so `webui.db-wal` and older page copies matter.
+
+| User action | Recovered |
+|---|---|
+| Delete a chat | the chat title, the user's prompt in full and the model reply as `partial`, from older copies of the database pages (122 hits for the text in `s1`) |
+| Archive a chat | nothing is deleted; the chat and its messages are reported `hidden` |
+| Remove a file from a knowledge base | this deletes the whole file: the `file` row, the PDF in `uploads/` and its ChromaDB collection go. Recovered: the `file` row, the link row and 12 of 16 chunks of text, named from the file id |
+| Delete a knowledge base | the knowledge base row with its name, and 149 of 158 chunks (146 named `k2.pdf`, which itself stays). The link row to the file is left behind as an orphan |
+
+- **Fragile**: after the next restart the WAL is merged into the main file and the old page copies are
+  overwritten. The deleted chat's text went from 122 hits in `s1` to 0 in `s2`. Capture the data
+  straight after the delete, exactly as with AnythingLLM and SQLite page reuse.
+- **ChromaDB**: `vector_db/chroma.sqlite3` keeps each chunk's text in `embedding_metadata` under the key
+  `chroma:document`; deleting leaves those rows in free pages. Junk rows from the search-index
+  tables are removed by requiring a readable key.
+- `recover()` now reads the database as SQLite sees it (main file plus current WAL frames) and every
+  earlier version of each table page, so a row that is in an older version but not in the database
+  was deleted. The older version still holds it whole, with its row id.
+
 ## Corrections to earlier assumptions (do not regress these)
 
 - **No custom Lance format parser is needed for intact fragments.** `lance.dataset()` refuses a
@@ -160,9 +184,10 @@ goes to the report, manual and video.
 
 In order:
 
-1. **Open WebUI** (now): nothing is verified. Run it in Docker, do the delete scenarios (delete a chat,
-   archive a chat, delete a file from a knowledge base), check `parsers/openwebui.py` and the ChromaDB
-   side against real data. Parser owner: Naqib.
+1. **Open WebUI**: first pass done on 5 Nov 2026 (Docker v0.13.0, four scenarios, results below; the
+   parser now reads the WAL history and ChromaDB). Still to do: more scenarios (delete a chat that
+   has an attached file, delete the uploaded file itself, the Open WebUI Desktop app), and review with
+   Naqib, who owns the parser.
 2. **TRIM on versus off** (evaluation): repeat the Windows VM round with TRIM on
    (`fsutil behavior set DisableDeleteNotify 0`) and compare with the TRIM-off rounds.
 3. **Ubuntu ext4 deletion round**: install, live detection and the tool run are done. Still to do: create
@@ -181,6 +206,11 @@ Deliverables: user manual (start from the README "How to run"), 6-10 page IEEE r
 references, 70% journals or conferences), 5-10 minute subtitled video.
 
 ## Known gaps (to do)
+
+- Recovered rows shorter than 50 bytes are skipped (`MIN_PAYLOAD`, to avoid false hits). In Open WebUI
+  this loses some short ChromaDB metadata rows, so a deleted file comes back with 12 of 16 chunks.
+- Two tables with the same number of columns can match the same cell (Open WebUI's `chat_file` and
+  `knowledge_file`); the parser filters the known case, but other pairs could still be confused.
 
 - `sqlite_deleted.py`: a deleted row whose head is intact but whose tail was overwritten by a later
   write is dropped, not returned as `partial`. `recover()` only accepts a cell that fits inside the
@@ -298,6 +328,18 @@ because nothing used it. If a pin fails to install on another OS, relax it and r
 
 **FAT16 lab images**: built by `experiments/make_test_image.sh` in an `alpine` Docker container
 with `mtools` and `dosfstools` from `apk`. The alpine and package versions were not pinned.
+
+**Open WebUI (Docker, 5 Nov 2026)**
+
+| Item | Version |
+|---|---|
+| Open WebUI | v0.13.0, the latest stable release (published 3 Nov 2026), image digest `sha256:2272b0fb7c8783a016bcc179abb467cfa34590c99c5e6560fe0e9155b4820a09`, 6.46 GB |
+| Docker | 29.9.2 on the Windows 11 host |
+| Embedding model | `sentence-transformers/all-MiniLM-L6-v2` (downloaded on first start) |
+| LLM | OpenRouter (model chosen in the app) |
+| Database | `webui.db` and `chroma.sqlite3` (ChromaDB), `webui.db` in WAL mode |
+
+The 14 Oct Open WebUI evidence in `projectesting/open-webui` came from an earlier, unrecorded version.
 
 **Ubuntu VM (Linux test)**
 
