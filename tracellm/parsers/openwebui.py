@@ -1,4 +1,5 @@
 """Open WebUI chats, files and ChromaDB chunks. Owner: Naqib."""
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,9 +69,20 @@ def _parse_files(db_path, records):
         ))
 
 
+def _file_names(db_path):
+    """{file id: file name} for the files still in webui.db."""
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return {fid: name for fid, name in db.execute("SELECT id, filename FROM file")}
+    except sqlite3.DatabaseError:
+        return {}
+
+
 def _parse_deleted(db_path, records):
     """Rows the user deleted from webui.db, found in older page versions (the database runs in
-    WAL mode, so earlier copies of every page are still in the file) and in unused space."""
+    WAL mode, so earlier copies of every page are still in the file) and in unused space.
+    Returns {file id: file name} for the deleted files, to name their ChromaDB chunks."""
+    names = {}
     for hit in recover(str(db_path), ["chat", "chat_message", "file", "knowledge", "knowledge_file"]):
         v, table = hit["values"], hit["table"]
         where = {"recovered_from": f"{hit['where']} page {hit['page']}", "partial": hit["partial"]}
@@ -83,6 +95,7 @@ def _parse_deleted(db_path, records):
         elif table == "file":
             rtype, content = "file", v["filename"] or ""
             extra = {"file_id": v["id"]}
+            names[v["id"]] = v["filename"]
         elif table == "knowledge":
             rtype, content = "event", f"knowledge base: {v['name']}"
             extra = {"knowledge_id": v["id"]}
@@ -96,17 +109,74 @@ def _parse_deleted(db_path, records):
             source_file="webui.db", sha256="",
             details={**extra, **where},
         ))
+    return names
+
+
+_KEY = re.compile(r"[\w:.\-]{1,80}")
+
+
+def _readable(text):
+    return bool(text) and sum(32 <= ord(c) < 127 or c in "\n\t" or ord(c) > 160 for c in text) / len(text) > 0.9
+
+
+def _parse_chroma(folder, records, names):
+    """Document chunks in vector_db/chroma.sqlite3. ChromaDB keeps each chunk's text in
+    embedding_metadata under the key 'chroma:document', beside its file name and ids. Deleted
+    chunks are rebuilt from the metadata rows the delete left behind; a row whose key is not
+    readable is junk from the search-index tables and is skipped."""
+    path = folder / "vector_db" / "chroma.sqlite3"
+    if not path.is_file():
+        return
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = db.execute(
+            "SELECT e.embedding_id, c.name, d.string_value, n.string_value "
+            "FROM embeddings e JOIN segments s ON s.id = e.segment_id "
+            "JOIN collections c ON c.id = s.collection "
+            "LEFT JOIN embedding_metadata d ON d.id = e.id AND d.key = 'chroma:document' "
+            "LEFT JOIN embedding_metadata n ON n.id = e.id AND n.key = 'name'").fetchall()
+    except sqlite3.DatabaseError:
+        return
+    for chunk_id, collection, text, name in rows:
+        if text:
+            records.append(Record(
+                timestamp=None, app="openwebui", type="document_chunk", status="live",
+                content=text, source_file="vector_db/chroma.sqlite3", sha256="",
+                details={"chunk_id": chunk_id, "collection": collection, "title": name}))
+    meta = {}  # embedding id -> {key: value}
+    pages = {}
+    for hit in recover(str(path), ["embedding_metadata"]):
+        v = hit["values"]
+        if not isinstance(v["key"], str) or not _KEY.fullmatch(v["key"]):
+            continue
+        value = next((x for x in (v["string_value"], v["int_value"], v["float_value"]) if x is not None), None)
+        meta.setdefault(v["id"], {})[v["key"]] = value
+        pages.setdefault(v["id"], (hit["where"], hit["page"], hit["partial"]))
+    for emb_id, m in meta.items():
+        text = m.get("chroma:document")
+        if not isinstance(text, str) or not _readable(text):
+            continue
+        where, page, partial = pages[emb_id]
+        records.append(Record(
+            timestamp=None, app="openwebui", type="document_chunk", status="deleted_recovered",
+            content=text, source_file="vector_db/chroma.sqlite3", sha256="",
+            details={"title": m.get("name") or names.get(m.get("file_id")),
+                     "file_id": m.get("file_id"),
+                     "knowledge_id": m.get("knowledge_id"), "page": m.get("page"),
+                     "recovered_from": f"{where} page {page}", "partial": partial}))
 
 
 def parse(folder: str) -> list[Record]:
     folder = Path(folder)
     records = []
+    names = {}
     db_path = folder / "webui.db"
     if db_path.is_file():
         _parse_chats(db_path, records)
         _parse_chat_meta(db_path, records)
         _parse_files(db_path, records)
-        _parse_deleted(db_path, records)
+        names = {**_file_names(db_path), **_parse_deleted(db_path, records)}
+    _parse_chroma(folder, records, names)
     return records
 
 
