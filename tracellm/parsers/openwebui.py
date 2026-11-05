@@ -20,13 +20,14 @@ def _ts(epoch):
 def _parse_chats(db_path, records):
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
+    # messages of an archived chat are not in the normal chat list, so they are hidden
     for row in db.execute(
-            "SELECT id, chat_id, role, content, model_id, created_at "
-            "FROM chat_message ORDER BY created_at"):
+            "SELECT m.id, m.chat_id, m.role, m.content, m.model_id, m.created_at, c.archived "
+            "FROM chat_message m LEFT JOIN chat c ON c.id = m.chat_id ORDER BY m.created_at"):
         rec_type = "prompt" if row["role"] == "user" else "chat"
         records.append(Record(
             timestamp=_ts(row["created_at"]),
-            app="openwebui", type=rec_type, status="live",
+            app="openwebui", type=rec_type, status="hidden" if row["archived"] else "live",
             content=row["content"] or "",
             source_file="webui.db", sha256="",
             details={"msg_id": row["id"], "chat_id": row["chat_id"],
