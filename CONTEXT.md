@@ -195,7 +195,7 @@ In order:
 4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
 5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
 6. **`recovery/rebuild.py`** (rebuild documents from chunks, Emily): still a stub. Ask whether it is started.
-7. **Known-gap fix** (below): intact-head partial rows in `sqlite_deleted.py`.
+7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
 8. **E01 images**: decide whether E01 stays in scope. If not, remove it from the CLI help and the tracked
    `libewf` wheel; if yes, test it.
 9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
@@ -212,12 +212,10 @@ references, 70% journals or conferences), 5-10 minute subtitled video.
 - Two tables with the same number of columns can match the same cell (Open WebUI's `chat_file` and
   `knowledge_file`); the parser filters the known case, but other pairs could still be confused.
 
-- `sqlite_deleted.py`: a deleted row whose head is intact but whose tail was overwritten by a later
-  write is dropped, not returned as `partial`. `recover()` only accepts a cell that fits inside the
-  unused region, and `parse_headless` needs the free-block header in front. The app's own SQLite
-  (3.41.2) overwrites the head, so the AnythingLLM evidence is not affected, but a SQLite build that
-  leaves the head intact would hide such rows. Fix: when `parse_cell` succeeds but runs past the
-  region end, decode what is inside the region with `_decode_prefix` and flag it partial.
+- ~~`sqlite_deleted.py`: intact-head rows with an overwritten tail were dropped.~~ Fixed: `parse_cell`
+  now returns what lies inside the region as a partial row (tried only after `parse_headless`), and a
+  recovered row must also fit the column types and NOT NULL rules of its table, which removed a false
+  "deleted thread" seen on real AnythingLLM data.
 
 ## Repo
 
