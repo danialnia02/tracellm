@@ -83,8 +83,16 @@ def _parse_deleted(db_path, records):
     WAL mode, so earlier copies of every page are still in the file) and in unused space.
     Returns {file id: file name} for the deleted files, to name their ChromaDB chunks."""
     names = {}
-    for hit in recover(str(db_path), ["chat", "chat_message", "file", "knowledge", "knowledge_file"]):
+    hits = recover(str(db_path), ["chat", "chat_message", "file", "knowledge", "knowledge_file"])
+    # chat_file has the same 7 columns as knowledge_file, so a link only counts if the knowledge
+    # base it names exists, now or among the recovered rows
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    knowledge_ids = {r[0] for r in db.execute("SELECT id FROM knowledge")}
+    knowledge_ids |= {h["values"]["id"] for h in hits if h["table"] == "knowledge"}
+    for hit in hits:
         v, table = hit["values"], hit["table"]
+        if table == "knowledge_file" and v["knowledge_id"] not in knowledge_ids:
+            continue
         where = {"recovered_from": f"{hit['where']} page {hit['page']}", "partial": hit["partial"]}
         if table == "chat_message":
             rtype, content = ("prompt" if v["role"] == "user" else "chat"), v["content"] or ""
