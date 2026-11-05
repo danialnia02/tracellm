@@ -153,6 +153,33 @@ byte-identical):
    root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
 8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
 
+## To do (as of 5 Nov 2026)
+
+Final deliverables are due **Sun 29 Nov 2026**. Tool work should stop around 20 Nov so the last week
+goes to the report, manual and video.
+
+In order:
+
+1. **Open WebUI** (now): nothing is verified. Run it in Docker, do the delete scenarios (delete a chat,
+   archive a chat, delete a file from a knowledge base), check `parsers/openwebui.py` and the ChromaDB
+   side against real data. Parser owner: Naqib.
+2. **TRIM on versus off** (evaluation): repeat the Windows VM round with TRIM on
+   (`fsutil behavior set DisableDeleteNotify 0`) and compare with the TRIM-off rounds.
+3. **Ubuntu ext4 deletion round**: install, live detection and the tool run are done. Still to do: create
+   content, delete a document and a workspace as the last action, shut down, export the disk, run it.
+4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
+5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
+6. **`recovery/rebuild.py`** (rebuild documents from chunks, Emily): still a stub. Ask whether it is started.
+7. **Known-gap fix** (below): intact-head partial rows in `sqlite_deleted.py`.
+8. **E01 images**: decide whether E01 stays in scope. If not, remove it from the CLI help and the tracked
+   `libewf` wheel; if yes, test it.
+9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
+   check whether AnythingLLM ever prunes old Lance versions, draft the LanceDB report section.
+10. **macOS**: last priority, documented as unverified.
+
+Deliverables: user manual (start from the README "How to run"), 6-10 page IEEE report (at least 10
+references, 70% journals or conferences), 5-10 minute subtitled video.
+
 ## Known gaps (to do)
 
 - `sqlite_deleted.py`: a deleted row whose head is intact but whose tail was overwritten by a later
