@@ -480,6 +480,7 @@ function itemHTML(r, open) {
     rows.push(["Time", when(r.ts)]);
   } else {
     label = "Document text file";
+    if (d.attachment) rows.push(["Workspace", esc(d.attachment)]);
     if (d.doc_source) rows.push(["Origin", esc(d.doc_source)]);
   }
   rows.push(["Evidence", provenance(r)]);

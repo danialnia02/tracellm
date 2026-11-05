@@ -1,7 +1,7 @@
 # TraceLLM — project context
 
 Handoff notes so anyone (human or AI) can pick this up without re-deriving the work.
-Last updated 21 Oct 2026.
+Last updated 3 Nov 2026.
 
 ## The assignment
 
@@ -30,8 +30,13 @@ It works in three layers, each existing because the previous one fails at a deep
 deletion:
 
 1. **Live artifacts** — chats, documents, chunks, events, plus SHA-256 hashing before/after.
-2. **Application-level recovery** — LanceDB version diffing, chats only *flagged* hidden, deleted
-   SQLite rows rebuilt from freelist pages, orphaned caches left after workspace deletion.
+2. **Application-level recovery** — LanceDB version diffing (`parsers/anythingllm.py`: a chunk in an
+   older table version but not the newest is `deleted_recovered`, stamped with the time of the
+   first version without it), chats only *flagged* hidden, deleted SQLite rows rebuilt from
+   freelist pages **and from unused space inside live pages** (`recovery/sqlite_deleted.py`),
+   orphaned caches left after workspace deletion. Deleted workspaces, threads and document
+   rows are reported too (as `event` / `document` records). A row whose tail was overwritten, or
+   whose overflow chain is broken, comes back flagged `partial`.
 3. **Storage-level recovery** — works from a disk image (.dd/.E01) or mounted volume via `pytsk3`,
    carving unlinked files from unallocated space, and salvaging partly overwritten Lance fragments.
    Image intake is implemented in `tracellm/image.py`: pass an image instead of a folder and it
@@ -73,6 +78,63 @@ Limits measured, all worth reporting:
 - **Metadata alone is unreliable**: after one delete only 1 of 4 deleted entries still had a usable
   file record, and it returned the wrong bytes; content carving recovered all of them.
 
+## Proven findings (AnythingLLM Desktop, Windows 10 VM on NTFS, 29 Oct – 3 Nov 2026)
+
+Native desktop install in a VMware VM, free online LLM provider, TRIM off in the guest
+(`fsutil behavior set DisableDeleteNotify 1`). The VM disk was exported to a raw image
+(`vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image) and run through
+`tracellm.cli`. Three rounds; each scan of the 60 GB image takes about 4 minutes.
+
+| User action | Recovered |
+|---|---|
+| Remove a document from a workspace | all its chunks from the older Lance version; removal time matched the real time to the minute (round 3: 11:04:03 UTC = 7:04 pm VM time). The document JSON stays on disk, and the `workspace_documents` row is recovered from free space |
+| Delete a thread | its chats, flagged hidden (`include = 0`); the thread row is recovered from free space |
+| Delete a workspace | the workspace row (name, slug, created time) and its chats from free space / freelist pages: one chat complete (138k characters), one `partial`; its vector-cache chunks are reported as orphaned |
+| Delete a document from the system | the document row and the old Lance chunks. The **file itself is not recoverable** (see below) |
+
+What did **not** work on NTFS, and why (report this honestly; the FAT16 lab images recovered files
+byte-identical):
+
+- **Deleted files**: the whole volume had only 40 unallocated file records and none belonged to
+  AnythingLLM; Windows reuses freed records at once. The deleted JSON and vector-cache clusters
+  were already overwritten with other data about four minutes after the delete (reused, not zeroed),
+  and phrases from those files appeared 0 times in free clusters. File-system recovery and raw
+  carving therefore found 0 files. This is correct, not a bug.
+- **Freelist alone is not enough**: the first two rounds had 0 freed database pages. The deleted rows
+  sat in unused space inside live pages, which is why `sqlite_deleted.py` scans those too.
+  SQLite overwrites the first 4 bytes of a deleted cell with a free-block header (this wipes the
+  row id and the length); the row is rebuilt from its record header and accepted only if that
+  header's size matches the cell exactly.
+- **Journals**: free-space SQLite journals only keep pre-delete pages if the delete is the last
+  write before shutdown. Only one relevant journal survived (2 intact pages, nothing new), so a
+  journal carver was scoped and not built.
+- A later write can overwrite the end of a deleted row, so some chats come back `partial`
+  (prompt and the start of the reply, no timestamps).
+
+## Proven findings (Open WebUI v0.13.0, Docker, 5 Nov 2026)
+
+Image `ghcr.io/open-webui/open-webui:v0.13.0` (digest `sha256:2272b0fb7c8783a016bcc179abb467cfa34590c99c5e6560fe0e9155b4820a09`),
+data bind-mounted to a host folder, OpenRouter as the LLM, admin account created by hand. Evidence is
+copied after a clean `docker stop` at the end of each step (`s0` baseline, then `s1`-`s4`, each adding
+one action). Open WebUI runs SQLite in **WAL mode**, so `webui.db-wal` and older page copies matter.
+
+| User action | Recovered |
+|---|---|
+| Delete a chat | the chat title, the user's prompt in full and the model reply as `partial`, from older copies of the database pages (122 hits for the text in `s1`) |
+| Archive a chat | nothing is deleted; the chat and its messages are reported `hidden` |
+| Remove a file from a knowledge base | this deletes the whole file: the `file` row, the PDF in `uploads/` and its ChromaDB collection go. Recovered: the `file` row, the link row and 12 of 16 chunks of text, named from the file id |
+| Delete a knowledge base | the knowledge base row with its name, and 149 of 158 chunks (146 named `k2.pdf`, which itself stays). The link row to the file is left behind as an orphan |
+
+- **Fragile**: after the next restart the WAL is merged into the main file and the old page copies are
+  overwritten. The deleted chat's text went from 122 hits in `s1` to 0 in `s2`. Capture the data
+  straight after the delete, exactly as with AnythingLLM and SQLite page reuse.
+- **ChromaDB**: `vector_db/chroma.sqlite3` keeps each chunk's text in `embedding_metadata` under the key
+  `chroma:document`; deleting leaves those rows in free pages. Junk rows from the search-index
+  tables are removed by requiring a readable key.
+- `recover()` now reads the database as SQLite sees it (main file plus current WAL frames) and every
+  earlier version of each table page, so a row that is in an older version but not in the database
+  was deleted. The older version still holds it whole, with its row id.
+
 ## Corrections to earlier assumptions (do not regress these)
 
 - **No custom Lance format parser is needed for intact fragments.** `lance.dataset()` refuses a
@@ -102,12 +164,58 @@ Limits measured, all worth reporting:
 4. Re-run the 4 scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image; findings so far are
    from the newer `master` build.
 5. Whether AnythingLLM ever calls LanceDB `optimize()`/prune, which would destroy old versions.
-6. Native installs in VMs (Windows 11 + Ubuntu) for the final evaluation set and disk images.
-   (Windows desktop install **confirmed 21 Oct 2026**: the folder layout, the 12 columns of
-   `workspace_chats`, `journal_mode = delete` and page size 4096 all match Docker, and
-   `detect.py` finds `%APPDATA%\anythingllm-desktop\storage` unaided. Extra folders are
-   cosmetic: `engines/`, `hotdir/`, `logs/`. It hashes ~705 files because `models/` holds the
-   bundled embedder — consider excluding or hashing that separately.)
+6. Native installs in VMs. **Done:** Windows 10 + AnythingLLM Desktop (three NTFS rounds, above).
+   The desktop layout matches Docker, and `detect.py` finds `%APPDATA%\anythingllm-desktop\storage`
+   unaided; hashing skips the bundled `engines/` and `models/` folders (25–30 files instead of ~705).
+   **Ubuntu 26.04.1 (4-5 Nov 2026), partly done:** the install works (`pip install -e .` with the
+   pinned versions), live detection finds `~/.config/anythingllm-desktop/storage` unaided (44 files
+   hashed, 100 records), and the folder layout matches Windows. **Still to do on Ubuntu:** the
+   ext4 deletion round (ext4 wipes a deleted file's block pointers, so expect file-system
+   recovery to find little and raw carving to matter more). **Not done:** macOS (dropped to last
+   priority) and a real Ollama install.
+7. E01 images: `.E01` is in the CLI help but unverified. A `libewf` wheel is tracked in the repo
+   root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
+8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
+
+## To do (as of 5 Nov 2026)
+
+Final deliverables are due **Sun 29 Nov 2026**. Tool work should stop around 20 Nov so the last week
+goes to the report, manual and video.
+
+In order:
+
+1. **Open WebUI**: first pass done on 5 Nov 2026 (Docker v0.13.0, four scenarios, results below; the
+   parser now reads the WAL history and ChromaDB). Still to do: more scenarios (delete a chat that
+   has an attached file, delete the uploaded file itself, the Open WebUI Desktop app), and review with
+   Naqib, who owns the parser.
+2. **TRIM on versus off** (evaluation): repeat the Windows VM round with TRIM on
+   (`fsutil behavior set DisableDeleteNotify 0`) and compare with the TRIM-off rounds.
+3. **Ubuntu ext4 deletion round**: install, live detection and the tool run are done. Still to do: create
+   content, delete a document and a workspace as the last action, shut down, export the disk, run it.
+4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
+5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
+6. **`recovery/rebuild.py`** (rebuild documents from chunks, Emily): still a stub. Ask whether it is started.
+7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
+8. **E01 images**: decide whether E01 stays in scope. If not, remove it from the CLI help and the tracked
+   `libewf` wheel; if yes, test it.
+9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
+   check whether AnythingLLM ever prunes old Lance versions, draft the LanceDB report section.
+10. **macOS**: last priority, documented as unverified.
+
+Deliverables: user manual (start from the README "How to run"), 6-10 page IEEE report (at least 10
+references, 70% journals or conferences), 5-10 minute subtitled video.
+
+## Known gaps (to do)
+
+- Recovered rows shorter than 50 bytes are skipped (`MIN_PAYLOAD`, to avoid false hits). In Open WebUI
+  this loses some short ChromaDB metadata rows, so a deleted file comes back with 12 of 16 chunks.
+- Two tables with the same number of columns can match the same cell (Open WebUI's `chat_file` and
+  `knowledge_file`); the parser filters the known case, but other pairs could still be confused.
+
+- ~~`sqlite_deleted.py`: intact-head rows with an overwritten tail were dropped.~~ Fixed: `parse_cell`
+  now returns what lies inside the region as a partial row (tried only after `parse_headless`), and a
+  recovered row must also fit the column types and NOT NULL rules of its table, which removed a false
+  "deleted thread" seen on real AnythingLLM data.
 
 ## Repo
 
@@ -117,14 +225,35 @@ tracellm/
   cli.py                 entry point                        (Danial)
   image.py, carve.py     disk-image intake + raw Lance carving (Danial)
   parsers/ollama.py                                         (Danial)
-  parsers/anythingllm.py                                    (Yue Heng)
+  parsers/anythingllm.py chats, documents, Lance versions   (Yue Heng; Lance diff + deleted rows by Danial)
   parsers/openwebui.py                                      (Naqib)
-  recovery/sqlite_deleted.py, rebuild.py                    (Emily)
+  recovery/sqlite_deleted.py                                (Emily's area; done by Danial)
+  recovery/rebuild.py                                       (Emily) — still a stub
 experiments/             proofs of concept + results README — NOT the tool, rewrite properly
 ```
 
 `Record` fields: `timestamp, app, type, status, content, source_file, sha256, details`.
-Only `recovery/sqlite_deleted.py` and `recovery/rebuild.py` are still `NotImplementedError` stubs.
+Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_deleted.py` is done
+(freelist pages, unused space in live pages, overwritten cell heads, partial rows).
+
+## How to run
+
+```
+pip install pylance pytsk3
+python -m tracellm.cli <evidence> -o output/<run name>
+```
+
+`output/` (repo root, gitignored) is the default. Use a fresh subfolder per run.
+
+`<evidence>` is an app data folder (or a folder containing several), or a raw disk image
+(`.dd`, `.raw`, or a VMware `-flat.vmdk`). For an image it finds the app folders inside,
+extracts them, recovers deleted files, carves Lance fragments, then runs the parsers. The output
+dir gets `report.html`, `timeline.csv`, and `hashes_before.json` / `hashes_after.json`.
+
+Each module has a self-check: `python -m tracellm.recovery.sqlite_deleted --selftest`,
+`python -m tracellm.image --selftest`, `python -m tracellm.carve --selftest`,
+`python -m tracellm.parsers.anythingllm --selftest`. The SQLite recovery also runs on its own:
+`python -m tracellm.recovery.sqlite_deleted <db> [table ...]`.
 
 Working experiment scripts (all verified against real evidence):
 
@@ -153,3 +282,74 @@ Deps: `pylance`, `pytsk3` (both install cleanly on Windows via pip).
 - Scenario procedure: snapshot/copy the storage folder, start container, perform ONE action, stop
   container, analyse. Restore the copy before the next scenario.
 - Never commit real evidence or "SIT Restricted" material to the repo; use made-up test documents.
+
+## Exact versions (as of 4 Nov 2026)
+
+Read from the machines themselves, not from memory. Put these in the report's evaluation setup.
+
+**Where TraceLLM runs (host)**
+
+| Item | Version |
+|---|---|
+| OS | Windows 11 Home 23H2, build 22631.6199 (the registry label says "Windows 10 Home"; build 22631 is Windows 11) |
+| Python | 3.10.11, 64-bit |
+| pylance (module `lance`) | 13.0.0 |
+| pyarrow / numpy / lance-namespace | 25.0.1 / 2.2.6 / 0.11.1 |
+| pytsk3 (The Sleuth Kit bindings) | 20260715 |
+| SQLite inside Python (`sqlite3`) | 3.40.1 |
+| git / Docker | 2.46.0.windows.1 / 29.9.2 |
+| VMware Workstation | 26.0.1 build-25688693, virtual hardware version 22 |
+
+`pyproject.toml` pins `pylance==13.0.0` (module `lance`) and `pytsk3==20260715`; `lancedb` was removed
+because nothing used it. If a pin fails to install on another OS, relax it and record the version here.
+
+**Windows test VM (the NTFS images)**
+
+| Item | Version |
+|---|---|
+| Guest OS | Windows 10 Home x64, 22H2, OS build 19045.6456 (from `winver`) |
+| Virtual machine | 2 vCPU, 4096 MB RAM, 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
+| TRIM | off in the guest (`fsutil behavior set DisableDeleteNotify 1`) |
+| AnythingLLM Desktop | 1.19.0 (product version of `AnythingLLM.exe`) |
+| LLM / embedder | OpenRouter, model "cohere: north mini code"; the app's built-in embedder |
+| Database | `anythingllm.db` last written by SQLite 3.41.2, page size 4096, `journal_mode = delete` |
+| LanceDB tables | Lance data storage version 2.0 |
+| Raw image export | `vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image |
+
+**Docker evidence (Sept 2026)**
+
+| Item | Version |
+|---|---|
+| AnythingLLM | Docker `master` build of 16 Sep 2026; the pinned `mintplexlabs/anythingllm:1.16.1` has not been re-tested |
+| Database / Lance | SQLite 3.41.2 last writer, Lance data storage version 2.0 (same as Desktop) |
+| Chat model | LM Studio with `qwen2.5-coder-14b` |
+
+**FAT16 lab images**: built by `experiments/make_test_image.sh` in an `alpine` Docker container
+with `mtools` and `dosfstools` from `apk`. The alpine and package versions were not pinned.
+
+**Open WebUI (Docker, 5 Nov 2026)**
+
+| Item | Version |
+|---|---|
+| Open WebUI | v0.13.0, the latest stable release (published 3 Nov 2026), image digest `sha256:2272b0fb7c8783a016bcc179abb467cfa34590c99c5e6560fe0e9155b4820a09`, 6.46 GB |
+| Docker | 29.9.2 on the Windows 11 host |
+| Embedding model | `sentence-transformers/all-MiniLM-L6-v2` (downloaded on first start) |
+| LLM | OpenRouter (model chosen in the app) |
+| Database | `webui.db` and `chroma.sqlite3` (ChromaDB), `webui.db` in WAL mode |
+
+The 14 Oct Open WebUI evidence in `projectesting/open-webui` came from an earlier, unrecorded version.
+
+**Ubuntu VM (Linux test)**
+
+| Item | Version |
+|---|---|
+| OS | Ubuntu 26.04.1 LTS, VMware virtual machine |
+| Python | 3.14.4 (a venv; `pip install -e .` pulled pylance 13.0.0 `cp310-abi3`, pytsk3 20260715 `cp314`, pyarrow 26.0.1, numpy 2.5.4) |
+| SQLite inside Python | 3.46.1, built with `SECURE_DELETE` (the default is on, which zeroes deleted data; the tests turn it off) |
+| AnythingLLM Desktop | AppImage (needs `libfuse2`); data in `~/.config/anythingllm-desktop/storage` |
+
+The `sqlite_deleted` selftest builds its test data with the system SQLite, so it must not depend
+on where a given SQLite version places a new cell (it failed on 3.46.1 until it was made
+independent of that).
+
+**Not installed or not tested**: Ollama (not on the host), Open WebUI, macOS.
