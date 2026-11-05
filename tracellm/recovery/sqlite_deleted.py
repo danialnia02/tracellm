@@ -277,8 +277,55 @@ def unused_regions(db, page_size, free):
             fb = int.from_bytes(db[base + fb:base + fb + 2], "big")
 
 
+WAL_MAGIC = (0x377F0682, 0x377F0683)
+
+
+def _wal_frames(path, page_size):
+    """Every page image saved in a WAL file, in file order: [(page number, bytes, current)].
+
+    `current` is False for frames left over from before the last checkpoint reset. They carry
+    the previous salt but are still in the file, and they are older versions of their pages."""
+    wal = Path(path).read_bytes()
+    if len(wal) < 32 or int.from_bytes(wal[:4], "big") not in WAL_MAGIC:
+        return []
+    salt, frame = wal[16:24], 24 + page_size
+    out = []
+    for off in range(32, len(wal) - frame + 1, frame):
+        pgno = int.from_bytes(wal[off:off + 4], "big")
+        if pgno:
+            out.append((pgno, wal[off + 24:off + frame], wal[off + 8:off + 16] == salt))
+    return out
+
+
+def _merged(db_path):
+    """The database as SQLite sees it (main file with the current WAL frames laid over it), the
+    page size, and every older version of a page, oldest first: [(label, page number, bytes)].
+    Older means stale WAL frames, then the main file's pages, then the current WAL frames.
+    With no WAL there is no history and the list is empty."""
+    main = Path(db_path).read_bytes()
+    page_size = int.from_bytes(main[16:18], "big")
+    page_size = 65536 if page_size == 1 else page_size
+    wal = Path(f"{db_path}-wal")
+    frames = _wal_frames(wal, page_size) if wal.is_file() else []
+    if not frames:
+        return main, page_size, []
+    main_pages = [main[i:i + page_size] for i in range(0, len(main) - page_size + 1, page_size)]
+    pages = list(main_pages)
+    for pgno, data, current in frames:
+        if current:
+            pages.extend([bytes(page_size)] * (pgno - len(pages)))
+            pages[pgno - 1] = data
+    versions = [("stale WAL frame %d" % k, g, d) for k, (g, d, c) in enumerate(frames) if not c]
+    versions += [("main file", n + 1, d) for n, d in enumerate(main_pages)]
+    versions += [("WAL frame %d" % k, g, d) for k, (g, d, c) in enumerate(frames) if c]
+    return b"".join(pages), page_size, versions
+
+
 def recover(db_path, tables=None):
-    """Return deleted rows found in unused space of db_path (see unused_regions).
+    """Return deleted rows found in unused space of db_path (see unused_regions), and, when the
+    database has a WAL, in the older versions of its pages (see _merged): a row that was in an
+    older version of a page but is not in the database any more was deleted, and the older
+    version still holds it whole, with its rowid.
 
     Each result: {"table", "rowid" (None when the cell's head was overwritten), "page",
     "where": "freelist" | "free space", "partial" (a later write overwrote the row's tail),
@@ -287,10 +334,17 @@ def recover(db_path, tables=None):
     Pass tables=[...] to restrict the search; with none, every table is tried and a cell that
     fits two tables with the same column count is reported for both.
     """
-    db = Path(db_path).read_bytes()
-    page_size, reserved, pages = free_pages(db)
+    db, page_size, versions = _merged(db_path)
+    _, reserved, pages = free_pages(db)
     usable = page_size - reserved
     regions = list(unused_regions(db, page_size, pages))
+    # older leaf-page versions are parsed in place, appended after the current database
+    old, seen_pages = [], set()
+    for label, pgno, data in versions:
+        if data[0] == 0x0D and data not in seen_pages:  # page 1 keeps its type byte at 100
+            seen_pages.add(data)
+            old.append((label, pgno, data))
+    pool = db + b"".join(d for _, _, d in old)
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     schema = _tables(con)
     results = []
@@ -304,10 +358,10 @@ def recover(db_path, tables=None):
         seen, found = set(), []
         for pg, p, end, where in regions:
             while p < end:
-                hit = parse_cell(db, p, len(cols), page_size, usable)
+                hit = parse_cell(pool, p, len(cols), page_size, usable)
                 rowid, partial = (hit[0], hit[3]) if hit and p + hit[2] <= end else (None, False)
                 if rowid is None:
-                    hit = parse_headless(db, p, len(cols), alias_at, page_size, usable, end)
+                    hit = parse_headless(pool, p, len(cols), alias_at, page_size, usable, end)
                     if not hit:
                         p += 1
                         continue
@@ -326,6 +380,28 @@ def recover(db_path, tables=None):
                 seen.add(key)
                 found.append({"table": table, "rowid": rowid, "page": pg, "where": where,
                               "partial": partial, "values": dict(zip(cols, values))})
+        history = {}  # rowid -> row; oldest version first, so the newest one before the delete wins
+        for n, (label, pgno, _) in enumerate(old):
+            start = len(db) + n * page_size
+            cells = int.from_bytes(pool[start + 3:start + 5], "big")
+            for k in range(min(cells, page_size // 2)):
+                ptr = int.from_bytes(pool[start + 8 + 2 * k:start + 10 + 2 * k], "big")
+                if not 8 + 2 * cells <= ptr < page_size:
+                    continue
+                hit = parse_cell(pool, start + ptr, len(cols), page_size, usable)
+                if not hit or ptr + hit[2] > page_size:
+                    continue
+                rowid, values, _, partial = hit
+                if alias:
+                    values[alias_at] = rowid
+                if rowid in live_ids or tuple(values) in live:
+                    continue
+                if partial and rowid in history and not history[rowid]["partial"]:
+                    continue  # keep the complete copy
+                history[rowid] = {"table": table, "rowid": rowid, "page": pgno,
+                                  "where": f"earlier page version ({label})", "partial": partial,
+                                  "values": dict(zip(cols, values))}
+        found = list(history.values()) + [r for r in found if r["rowid"] not in history]
         # a headless copy of a row already recovered with its rowid is the same row
         with_id = {_text(list(r["values"].values())) for r in found if r["rowid"] is not None}
         results += [r for r in found if r["rowid"] is not None

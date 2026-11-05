@@ -3,6 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tracellm.recovery.sqlite_deleted import recover
 from tracellm.record import Record
 
 
@@ -66,6 +67,36 @@ def _parse_files(db_path, records):
         ))
 
 
+def _parse_deleted(db_path, records):
+    """Rows the user deleted from webui.db, found in older page versions (the database runs in
+    WAL mode, so earlier copies of every page are still in the file) and in unused space."""
+    for hit in recover(str(db_path), ["chat", "chat_message", "file", "knowledge", "knowledge_file"]):
+        v, table = hit["values"], hit["table"]
+        where = {"recovered_from": f"{hit['where']} page {hit['page']}", "partial": hit["partial"]}
+        if table == "chat_message":
+            rtype, content = ("prompt" if v["role"] == "user" else "chat"), v["content"] or ""
+            extra = {"msg_id": v["id"], "chat_id": v["chat_id"], "model": v["model_id"]}
+        elif table == "chat":
+            rtype, content = "event", f"chat: {v['title']}"
+            extra = {"chat_id": v["id"], "archived": bool(v["archived"])}
+        elif table == "file":
+            rtype, content = "file", v["filename"] or ""
+            extra = {"file_id": v["id"]}
+        elif table == "knowledge":
+            rtype, content = "event", f"knowledge base: {v['name']}"
+            extra = {"knowledge_id": v["id"]}
+        else:
+            rtype, content = "event", f"knowledge base {v['knowledge_id']} held file {v['file_id']}"
+            extra = {"knowledge_id": v["knowledge_id"], "file_id": v["file_id"]}
+        records.append(Record(
+            timestamp=_ts(v.get("created_at")),
+            app="openwebui", type=rtype, status="deleted_recovered",
+            content=content,
+            source_file="webui.db", sha256="",
+            details={**extra, **where},
+        ))
+
+
 def parse(folder: str) -> list[Record]:
     folder = Path(folder)
     records = []
@@ -74,6 +105,7 @@ def parse(folder: str) -> list[Record]:
         _parse_chats(db_path, records)
         _parse_chat_meta(db_path, records)
         _parse_files(db_path, records)
+        _parse_deleted(db_path, records)
     return records
 
 
