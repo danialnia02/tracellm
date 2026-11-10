@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tracellm.recovery.sqlite_deleted import recover
 from tracellm.record import Record
+from tracellm.recovery.rebuild import rebuild
 
 
 def _ts(ms):
@@ -305,6 +306,28 @@ def parse(folder: str) -> list[Record]:
     step(_parse_documents, folder, records)
     seen, live = step(_parse_lance, folder, records) or (set(), None)
     step(_parse_vector_cache, folder, records, seen, live)
+
+    chunk_records = [r for r in records if r.type == "document_chunk"]
+    rebuilt_docs = rebuild(chunk_records)
+
+    for doc in rebuilt_docs:
+        if doc["chunks_recovered"] > 1:
+            records.append(Record(
+                timestamp=None,
+                app="anythingllm",
+                type="document",
+                status=doc["status"],
+                content=doc["text"],
+                source_file=f"Rebuilt from {doc['chunks_recovered']} vector chunks",
+                sha256="",
+                details={
+                    "title": doc["title"],
+                    "reconstructed": True,
+                    "total_chunks": doc["chunks_recovered"],
+                    "char_count": doc["char_count"]
+                }
+            ))
+
     return records
 
 
