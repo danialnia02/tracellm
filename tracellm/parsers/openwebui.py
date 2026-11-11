@@ -6,6 +6,7 @@ from pathlib import Path
 
 from tracellm.recovery.sqlite_deleted import recover
 from tracellm.record import Record
+from tracellm.recovery.rebuild import rebuild
 
 
 def _ts(epoch):
@@ -138,21 +139,45 @@ def _parse_chroma(folder, records, names):
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         rows = db.execute(
-            "SELECT e.embedding_id, c.name, d.string_value, n.string_value "
+            "SELECT e.id, e.embedding_id, c.name, d.string_value, n.string_value "
             "FROM embeddings e JOIN segments s ON s.id = e.segment_id "
             "JOIN collections c ON c.id = s.collection "
             "LEFT JOIN embedding_metadata d ON d.id = e.id AND d.key = 'chroma:document' "
-            "LEFT JOIN embedding_metadata n ON n.id = e.id AND n.key = 'name'").fetchall()
+            "LEFT JOIN embedding_metadata n ON n.id = e.id AND n.key = 'name' "
+            "ORDER BY e.id ASC").fetchall()
     except sqlite3.DatabaseError:
         return
-    for chunk_id, collection, text, name in rows:
-        if text:
+
+    # Track seen text hashes to prevent duplicate chunks across synced collections
+    seen_texts = set()
+
+    for row_id, chunk_id, collection, text, name in rows:
+        if not text:
+            continue
+
+        # Skip internal KB metadata description chunk
+        if collection == "knowledge-bases":
             records.append(Record(
                 timestamp=None, app="openwebui", type="document_chunk", status="live",
                 content=text, source_file="vector_db/chroma.sqlite3", sha256="",
-                details={"chunk_id": chunk_id, "collection": collection, "title": name}))
+                details={"chunk_id": chunk_id, "collection": collection, "title": "Knowledge Base Metadata"}
+            ))
+            continue
+
+        # Normalize whitespace to identify identical chunks across multiple collections
+        norm_text = " ".join(text.split())
+        if norm_text in seen_texts:
+            continue
+        seen_texts.add(norm_text)
+
+        records.append(Record(
+            timestamp=None, app="openwebui", type="document_chunk", status="live",
+            content=text, source_file="vector_db/chroma.sqlite3", sha256="",
+            details={"chunk_id": chunk_id, "collection": collection, "title": name, "row_id": row_id}))
+
     meta = {}  # embedding id -> {key: value}
     pages = {}
+   
     for hit in recover(str(path), ["embedding_metadata"]):
         v = hit["values"]
         if not isinstance(v["key"], str) or not _KEY.fullmatch(v["key"]):
@@ -160,6 +185,7 @@ def _parse_chroma(folder, records, names):
         value = next((x for x in (v["string_value"], v["int_value"], v["float_value"]) if x is not None), None)
         meta.setdefault(v["id"], {})[v["key"]] = value
         pages.setdefault(v["id"], (hit["where"], hit["page"], hit["partial"]))
+    
     for emb_id, m in meta.items():
         text = m.get("chroma:document")
         if not isinstance(text, str) or not _readable(text):
@@ -185,6 +211,29 @@ def parse(folder: str) -> list[Record]:
         _parse_files(db_path, records)
         names = {**_file_names(db_path), **_parse_deleted(db_path, records)}
     _parse_chroma(folder, records, names)
+
+    # Rebuild documents from loose ChromaDB chunks
+    chunk_records = [r for r in records if r.type == "document_chunk"]
+    rebuilt_docs = rebuild(chunk_records)
+
+    for doc in rebuilt_docs:
+        if doc["chunks_recovered"] > 1:
+            records.append(Record(
+                timestamp=None,
+                app="openwebui",
+                type="document",
+                status=doc["status"],
+                content=doc["text"],
+                source_file=f"Rebuilt from {doc['chunks_recovered']} ChromaDB vector chunks",
+                sha256="",
+                details={
+                    "title": doc["title"],
+                    "reconstructed": True,
+                    "total_chunks": doc["chunks_recovered"],
+                    "char_count": doc["char_count"]
+                }
+            ))
+
     return records
 
 

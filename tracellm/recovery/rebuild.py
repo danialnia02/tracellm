@@ -48,6 +48,78 @@ def _stitch_chunks(chunks: list[str]) -> str:
     return full_text
 
 
+def _order_chunks(chunks: list[Record]) -> list[str]:
+    """Order chunks sequentially using overlap alignment and deduplication."""
+    cleaned = []
+    seen_texts = set()
+    
+    # 1. Deduplicate identical text chunks across collections
+    for c in chunks:
+        t = _clean_chunk_text(c.content)
+        if t and t not in seen_texts:
+            seen_texts.add(t)
+            cleaned.append(t)
+            
+    if not cleaned:
+        return []
+    if len(cleaned) == 1:
+        return cleaned
+
+    # 2. Find the chunk that is not the continuation of any other chunk (the start)
+    has_predecessor = set()
+    for i, a in enumerate(cleaned):
+        for j, b in enumerate(cleaned):
+            if i != j and _get_overlap(a, b) > 0:
+                has_predecessor.add(j)
+
+    start_indices = [i for i in range(len(cleaned)) if i not in has_predecessor]
+    current_idx = start_indices[0] if start_indices else 0
+
+    ordered = [cleaned[current_idx]]
+    remaining = set(range(len(cleaned))) - {current_idx}
+
+    # 3. Follow the overlap chain from front to back
+    while remaining:
+        best_overlap = 0
+        best_next = None
+        for cand in remaining:
+            ov = _get_overlap(ordered[-1], cleaned[cand])
+            if ov > best_overlap:
+                best_overlap = ov
+                best_next = cand
+        if best_next is not None and best_overlap > 0:
+            ordered.append(cleaned[best_next])
+            remaining.remove(best_next)
+        else:
+            # If no clear overlap remains, take the next available chunk
+            nxt = remaining.pop()
+            ordered.append(cleaned[nxt])
+
+    return ordered
+
+
+def _extract_title(r: Record) -> str:
+    """Resolve document name across AnythingLLM and Open WebUI metadata."""
+    details = r.details or {}
+
+    # Check common fields across ChromaDB and LanceDB
+    for key in ("title", "name", "filename"):
+        val = details.get(key)
+        if val and isinstance(val, str):
+            return val.replace("\\", "/").split("/")[-1]
+
+    # Handle Open WebUI knowledge base collection descriptions
+    if details.get("collection") == "knowledge-bases":
+        return "Knowledge Base Metadata"
+    
+    # AnythingLLM text header fallback
+    m = re.search(r"sourceDocument:\s*([^\r\n]+)", r.content or "")
+    if m:
+        return m.group(1).strip()
+
+    return "Untitled_Document"
+
+
 def rebuild(chunks: list[Record]) -> list[dict]:
     """Group chunks by document, put them in order, return text + % recovered per document."""
     #raise NotImplementedError
@@ -58,34 +130,21 @@ def rebuild(chunks: list[Record]) -> list[dict]:
         if r.type != "document_chunk":
             continue
 
-        details = r.details or {}
-        title = details.get("title")
-
-        if not title:
-            # Fallback: extract title from sourceDocument in the chunk metadata
-            m = re.search(r"sourceDocument:\s*([^\r\n]+)", r.content or "")
-            title = m.group(1).strip() if m else "Untitled_Document"
-
-        grouped.setdefault(title, []).append(r)
+        title = _extract_title(r)
+        grouped.setdefault(title, [])
+        if not any(c.details.get("chunk_id") == r.details.get("chunk_id") for c in grouped[title]):
+            grouped[title].append(r)
 
     rebuilt_documents: list[dict] = []
 
     # 2. Process each document's chunks in order
     for title, doc_chunks in grouped.items():
-        cleaned_text_pieces = []
-        statuses = set()
-        sources = set()
+        statuses = {c.status for c in doc_chunks}
+        sources = {c.source_file for c in doc_chunks if c.source_file}
 
-        for c in doc_chunks:
-            statuses.add(c.status)
-            if c.source_file:
-                sources.add(c.source_file)
-
-            clean_text = _clean_chunk_text(c.content)
-            if clean_text:
-                cleaned_text_pieces.append(clean_text)
-
-        full_document_text = _stitch_chunks(cleaned_text_pieces)
+        # Order and deduplicate chunks before stitching
+        ordered_text_pieces = _order_chunks(doc_chunks)
+        full_document_text = _stitch_chunks(ordered_text_pieces)
 
         # Mark recovered if any chunk was recovered from deleted/orphaned state
         overall_status = "deleted_recovered" if "deleted_recovered" in statuses else "live"
@@ -93,7 +152,7 @@ def rebuild(chunks: list[Record]) -> list[dict]:
         rebuilt_documents.append({
             "title": title,
             "text": full_document_text,
-            "chunks_recovered": len(doc_chunks),
+            "chunks_recovered": len(ordered_text_pieces),
             "status": overall_status,
             "sources": sorted(list(sources)),
             "percent_recovered": 100.0,
