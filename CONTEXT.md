@@ -90,16 +90,22 @@ Native desktop install in a VMware VM, free online LLM provider, TRIM off in the
 | Remove a document from a workspace | all its chunks from the older Lance version; removal time matched the real time to the minute (round 3: 11:04:03 UTC = 7:04 pm VM time). The document JSON stays on disk, and the `workspace_documents` row is recovered from free space |
 | Delete a thread | its chats, flagged hidden (`include = 0`); the thread row is recovered from free space |
 | Delete a workspace | the workspace row (name, slug, created time) and its chats from free space / freelist pages: one chat complete (138k characters), one `partial`; its vector-cache chunks are reported as orphaned |
-| Delete a document from the system | the document row and the old Lance chunks. The **file itself is not recoverable** (see below) |
+| Delete a document from the system | the document row and the old Lance chunks. The **file itself** is recoverable only if Windows has not yet reused its record and clusters: after 4 minutes it was not; within about 30 seconds some files were (see below) |
 
 What did **not** work on NTFS, and why (report this honestly; the FAT16 lab images recovered files
 byte-identical):
 
-- **Deleted files**: the whole volume had only 40 unallocated file records and none belonged to
-  AnythingLLM; Windows reuses freed records at once. The deleted JSON and vector-cache clusters
-  were already overwritten with other data about four minutes after the delete (reused, not zeroed),
-  and phrases from those files appeared 0 times in free clusters. File-system recovery and raw
-  carving therefore found 0 files. This is correct, not a bug.
+- **Deleted files depend on the gap.** Four minutes after the delete (round 3) the whole volume had
+  only 40 unallocated file records and none belonged to AnythingLLM, and the deleted JSON and
+  vector-cache clusters held other data (reused, not zeroed), so file recovery found 0 files. That was
+  correct, not a bug. With a gap of about 30 seconds the records are still there: NTFS drops the
+  deleted name from the directory listing, but `image.py` now scans the file table (MFT), rebuilds
+  each path from the parent references and reads the data. In four short-gap runs it found 4 or 5
+  deleted AnythingLLM files each time, and between 1 and 2 of them still had intact data
+  (the rest are reported `overwritten`, with name, size and times but no content). Which files survive
+  differs from run to run, because Windows' own background writes differ (one run lost its file
+  records to a Store app update within 50 seconds). A deleted SQLite journal (`anythingllm.db-journal`)
+  was also found once; it is not parsed yet.
 - **Freelist alone is not enough**: the first two rounds had 0 freed database pages. The deleted rows
   sat in unused space inside live pages, which is why `sqlite_deleted.py` scans those too.
   SQLite overwrites the first 4 bytes of a deleted cell with a free-block header (this wipes the
@@ -134,6 +140,30 @@ one action). Open WebUI runs SQLite in **WAL mode**, so `webui.db-wal` and older
 - `recover()` now reads the database as SQLite sees it (main file plus current WAL frames) and every
   earlier version of each table page, so a row that is in an older version but not in the database
   was deleted. The older version still holds it whole, with its row id.
+
+## Proven findings (TRIM on versus off, Windows 10 VM, 12 Nov 2026)
+
+Each arm starts from the same "before-delete" snapshot (4 cores, 8 GB). A control file of 20 MB filled
+with the byte `0xAB` is created, its clusters are read with `fsutil file queryextents`, then
+`a.pdf` and `b.pdf` are deleted in AnythingLLM, the control file is deleted, `Write-VolumeCache C`
+flushes the disk, and the VM is shut down with VMware's soft shutdown (a real gap of 25-40 seconds
+from the last delete to power-off, taken from the Lance version times and `vmware.log`). The image is
+exported and the control file's clusters are read back.
+
+| Arm | `DisableDeleteNotify` | Control file clusters still intact | Zeroed | Reused by other data |
+|---|---|---|---|---|
+| A, TRIM off | 1 | 5,025 of 5,120 (98.1%) | 0 | 95 |
+| B, TRIM on | 0 | 5,116 of 5,120 (99.9%) | 0 | 4 |
+
+- **TRIM made no difference in this VMware VM.** Windows was told to send TRIM, but the virtual
+  NVMe disk (a growable VMDK) did not erase the freed clusters. A VM therefore shows the best case for
+  an examiner. It does not show what a physical SSD does: the earlier test on the NVMe drive of the
+  development machine (TRIM on) erased freed blocks within seconds. Report both, and do not
+  generalise this result to physical SSDs.
+- An earlier attempt compared the arms by deleting the documents only. It was void: the arms had
+  different real gaps (about 3 minutes against 50 seconds, not the 10 seconds timed by hand, because
+  Windows takes a while to shut down) and Windows reused the file records differently in each run.
+  The control file removes that noise because its clusters are known in advance.
 
 ## Corrections to earlier assumptions (do not regress these)
 
@@ -188,8 +218,9 @@ In order:
    parser now reads the WAL history and ChromaDB). Still to do: more scenarios (delete a chat that
    has an attached file, delete the uploaded file itself, the Open WebUI Desktop app), and review with
    Naqib, who owns the parser.
-2. **TRIM on versus off** (evaluation): repeat the Windows VM round with TRIM on
-   (`fsutil behavior set DisableDeleteNotify 0`) and compare with the TRIM-off rounds.
+2. **TRIM on versus off** (evaluation): done in the VMware VM on 12 Nov (results below). Still to do:
+   check that the guest could use TRIM at all (`Optimize-Volume -DriveLetter C -ReTrim -Verbose`),
+   and measure TRIM on a physical SSD, which a VM cannot show.
 3. **Ubuntu ext4 deletion round**: install, live detection and the tool run are done. Still to do: create
    content, delete a document and a workspace as the last action, shut down, export the disk, run it.
 4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
@@ -308,7 +339,7 @@ because nothing used it. If a pin fails to install on another OS, relax it and r
 | Item | Version |
 |---|---|
 | Guest OS | Windows 10 Home x64, 22H2, OS build 19045.6456 (from `winver`) |
-| Virtual machine | 2 vCPU, 4096 MB RAM, 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
+| Virtual machine | 4 cores in 1 processor, 8192 MB RAM (2 vCPU and 4096 MB for the 29 Oct - 3 Nov rounds), 60 GB growable disk on a virtual NVMe controller, GPT, NTFS, 4096-byte clusters |
 | TRIM | off in the guest (`fsutil behavior set DisableDeleteNotify 1`) |
 | AnythingLLM Desktop | 1.19.0 (product version of `AnythingLLM.exe`) |
 | LLM / embedder | OpenRouter, model "cohere: north mini code"; the app's built-in embedder |
