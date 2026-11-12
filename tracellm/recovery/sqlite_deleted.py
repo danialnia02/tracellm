@@ -22,6 +22,8 @@ fails). Freed space is handed to the next write, so recover soon after the delet
 MIN_PAYLOAD bytes are skipped; tiny payloads give too many false hits.
 """
 import sqlite3
+
+from tracellm import sqlite_ro
 import struct
 import tempfile
 from pathlib import Path
@@ -100,7 +102,7 @@ def local_size(payload_len, usable):
     return k if k <= x else m
 
 
-def parse_cell(db, p, ncols, page_size, usable, limit=None):
+def parse_cell(db, p, ncols, page_size, usable, limit=None, min_payload=MIN_PAYLOAD):
     """Try to read a table-leaf cell at offset p.
 
     Returns (rowid, values, cell_bytes, partial) or None. All validation happens before
@@ -111,7 +113,7 @@ def parse_cell(db, p, ncols, page_size, usable, limit=None):
     try:
         payload_len, i = varint(db, p)
         rowid, i = varint(db, i)
-        if not MIN_PAYLOAD <= payload_len <= MAX_PAYLOAD:
+        if not min_payload <= payload_len <= MAX_PAYLOAD:
             return None
         header_len, j = varint(db, i)
         if not 2 < header_len < 200:
@@ -188,7 +190,7 @@ def _decode_prefix(payload, header_len, types):
     return values
 
 
-def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
+def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None, min_payload=MIN_PAYLOAD):
     """Try to read a cell whose first bytes were overwritten by a free-block header.
 
     Deleting a cell in the middle of a page puts a 4-byte header (next block, size) over its
@@ -196,7 +198,10 @@ def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
     the lost payload length is just header length + the sizes the header declares. Tries q as
     the header-length byte, then q as the first column type with the header-length byte lost.
     The free-block header in front must state exactly this cell's size, which rules out nearly
-    every false hit. Cells merged into a larger free block fail that test and are not read.
+    every false hit. When neighbouring cells are deleted SQLite merges them into one larger free
+    block, and the header then states more than this cell's size. Such a cell is still read
+    when the rest of the block is itself a freed cell: either its own old free-block header is
+    there and accounts for exactly the bytes left over, or a whole cell starts there.
 
     If a later write landed on the cell's tail (it runs past `end`), what is left is returned
     as a partial row. Returns (values, bytes_read, partial) or None. The rowid is gone for
@@ -222,14 +227,21 @@ def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None):
             if (alias_at is not None and types[alias_at] != 0) or 10 in types or 11 in types:
                 continue
             payload_len = header_len + sum(serial_len(t) for t in types)
-            if not MIN_PAYLOAD <= payload_len <= MAX_PAYLOAD:
+            if not min_payload <= payload_len <= MAX_PAYLOAD:
                 continue
             lead = bytes([header_len]) if lost else b""
             n_local = local_size(payload_len, usable)
             used = n_local - len(lead) + (4 if n_local < payload_len else 0)
             # the 4 bytes in front are the free-block header; its size is this cell's length
-            if int.from_bytes(db[q - 2:q], "big") != 4 + used:
-                continue
+            block = int.from_bytes(db[q - 2:q], "big")
+            if block != 4 + used:
+                # merged with the freed cell(s) after it: the bytes left over must be one
+                rest, nxt = block - (4 + used), q + used
+                if rest < 4 or (end is not None and nxt + 4 > end):
+                    continue
+                chained = int.from_bytes(db[nxt + 2:nxt + 4], "big") == rest
+                if not chained and parse_cell(db, nxt, ncols, page_size, usable, end, min_payload) is None:
+                    continue
             if end is None or q + used <= end:
                 return _values(db, q, lead, payload_len, header_len, types, page_size, usable)
             elif end - q >= header_len - len(lead):
@@ -362,7 +374,7 @@ def _merged(db_path):
     return b"".join(pages), page_size, versions
 
 
-def recover(db_path, tables=None):
+def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
     """Return deleted rows found in unused space of db_path (see unused_regions), and, when the
     database has a WAL, in the older versions of its pages (see _merged): a row that was in an
     older version of a page but is not in the database any more was deleted, and the older
@@ -374,6 +386,8 @@ def recover(db_path, tables=None):
     copies of a row that still exists (same rowid), so only deleted data comes back.
     Pass tables=[...] to restrict the search; with none, every table is tried and a cell that
     fits two tables with the same column count is reported for both.
+    Pass a lower min_payload only for a table whose rows the caller can check itself (a tiny
+    row matches by chance far more often than a long one).
     """
     db, page_size, versions = _merged(db_path)
     _, reserved, pages = free_pages(db)
@@ -386,7 +400,7 @@ def recover(db_path, tables=None):
             seen_pages.add(data)
             old.append((label, pgno, data))
     pool = db + b"".join(d for _, _, d in old)
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con = sqlite_ro.connect(db_path)  # never writes side files into the evidence folder
     schema = _tables(con)
     results = []
     for table, (cols, alias, decls) in schema.items():
@@ -399,12 +413,12 @@ def recover(db_path, tables=None):
         seen, found = {}, []  # row key -> index in found
         for pg, p, end, where in regions:
             while p < end:
-                hit = parse_cell(pool, p, len(cols), page_size, usable, end)
+                hit = parse_cell(pool, p, len(cols), page_size, usable, end, min_payload)
                 rowid, partial = (hit[0], hit[3]) if hit else (None, False)
                 # a cell cut off at `end` is only a fallback: a headless read may fit better
                 cut = hit if partial else None
                 if rowid is None or cut:
-                    hit = parse_headless(pool, p, len(cols), alias_at, page_size, usable, end)
+                    hit = parse_headless(pool, p, len(cols), alias_at, page_size, usable, end, min_payload)
                     if hit:
                         rowid, partial, cut = None, hit[2], None
                         hit = (None, *hit[:2])
