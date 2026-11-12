@@ -83,7 +83,7 @@ python -m tracellm.cli
 python -m tracellm.cli --live C:\owui-data      # plus an Open WebUI folder Docker cannot report
 ```
 
-Results go to `tracellm-output/` in the folder you run from (gitignored, so evidence never gets
+Results go to `output/` in the folder you run from (gitignored, so evidence never gets
 committed). Each run overwrites it; use `-o` to keep runs apart, especially for disk images,
 because a reused folder keeps old extracted files.
 
@@ -91,7 +91,7 @@ To examine copied evidence instead, name the folder(s) or a disk image. Only wha
 examined; `--live` adds this machine's apps on top:
 
 ```bash
-python -m tracellm.cli path/to/evidence -o tracellm-output/case1
+python -m tracellm.cli path/to/evidence -o output/case1
 python -m tracellm.cli path/to/anythingllm path/to/open-webui-data
 python -m tracellm.cli --live D:\copied-evidence
 ```

@@ -173,7 +173,7 @@ def main():
     p.add_argument("--live", action="store_true",
                    help="also examine the apps found in this machine's default install "
                         "locations, on top of the folders given")
-    p.add_argument("-o", "--output", default="tracellm-output", help="output directory")
+    p.add_argument("-o", "--output", default="output", help="output directory")
     args = p.parse_args()
 
     out = Path(args.output)

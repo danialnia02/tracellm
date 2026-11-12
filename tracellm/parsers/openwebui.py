@@ -259,6 +259,44 @@ def _parse_knowledge(db_path, records):
     return names
 
 
+def _walk(value):
+    """Every dict inside a JSON value."""
+    if isinstance(value, dict):
+        yield value
+        for v in value.values():
+            yield from _walk(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _walk(v)
+
+
+def _knowledge_from_chats(db_path, records, known):
+    """Knowledge bases that are gone but named in a chat that used them.
+
+    When a chat uses a knowledge base, Open WebUI copies its id, name and description into the
+    message. After the knowledge base is deleted (and its row overwritten), that copy is still
+    there for as long as the chat is. Returns {knowledge base id: name} for the ones found."""
+    db = _connect(db_path)
+    seen = {}
+    queries = ["SELECT chat_id, files, sources FROM chat_message", "SELECT id AS chat_id, chat FROM chat"]
+    for q in queries:
+        for row in _rows(db, q):
+            for col in [k for k in row.keys() if k != "chat_id"]:
+                for d in _walk(_json(row[col], None)):
+                    kid, name = d.get("id"), d.get("name")
+                    if (d.get("type") == "collection" and isinstance(kid, str) and isinstance(name, str)
+                            and kid not in known and kid not in seen):
+                        seen[kid] = (name, d.get("description"), row["chat_id"])
+    for kid, (name, description, chat_id) in seen.items():
+        records.append(Record(
+            timestamp=None, app="openwebui", type="event", status="deleted_recovered",
+            content=f"knowledge base: {name}", source_file="webui.db", sha256="",
+            details={"kind": "knowledge", "knowledge_id": kid, "name": name,
+                     "description": description, "files": [], "named_in_chat": chat_id,
+                     "recovered_from": "named in a chat that used it (the knowledge base row is gone)"}))
+    return {kid: v[0] for kid, v in seen.items()}
+
+
 def _file_names(db_path):
     """{file id: file name} for the files still in webui.db."""
     db = _connect(db_path)
@@ -493,6 +531,8 @@ def parse(folder: str) -> list[Record]:
         names = {**(step(_file_names, db_path) or {}), **gone[0]}
         texts = {**gone[1], **texts}
         knowledge_names = {**gone[2], **knowledge_names}
+        knowledge_names = {**(step(_knowledge_from_chats, db_path, records, knowledge_names) or {}),
+                           **knowledge_names}
     step(_parse_chroma, folder, records, names, knowledge_names)
 
     # Rebuild each file from its chunks. The text Open WebUI extracted at upload is in the file

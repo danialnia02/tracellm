@@ -276,6 +276,8 @@ const badge = st => `<span class="badge b-${st}" title="${esc(STATUS[st][1])}">$
 const badges = r => badge(r.status) + (r.details.partial ? ` <span class="badge b-partial" title="Some bytes of this row were overwritten; what survived is shown">Partial${r.details.damaged ? " · " + esc(r.details.damaged) : ""}</span>` : "");
 function method(r) {
   const f = String(r.details.recovered_from || "");
+  if (r.details.reconstructed) return "Rebuilt from recovered chunks";
+  if (f.startsWith("named in a chat")) return "Named in a chat that used it";
   if (/^(free space|freelist)/.test(f)) return "SQLite deleted-record recovery";
   if (f.startsWith("LanceDB version")) return "LanceDB version history";
   if (f.startsWith("vector-cache")) return "Orphaned vector cache";
@@ -329,7 +331,11 @@ const convs = [];
       c.title = d.thread_id != null ? (threadName[d.thread_id] || `Thread #${d.thread_id}`) : "Default thread";
       if (d.thread_id != null && !threadName[d.thread_id]) c.note = "thread name not recovered";
     } else if (c.app === "openwebui") { c.title = chatTitle["openwebui:" + d.chat_id] || "Untitled chat"; c.ws = ""; }
-    else if (d.chat_id) { c.title = d.chat_title || chatTitle["ollama:" + d.chat_id] || "Untitled chat"; c.ws = "Ollama desktop app"; }
+    else if (d.chat_id) {
+      // the Ollama app keeps no title until it makes one; its own sidebar shows the first message
+      c.title = d.chat_title || chatTitle["ollama:" + d.chat_id] || (first.content ? first.content.slice(0, 50) + (first.content.length > 50 ? "…" : "") : "Untitled chat");
+      c.ws = "Ollama desktop app";
+    }
     else { c.title = "Terminal prompt history"; c.ws = "typed at ollama run"; c.note = "Ollama keeps the prompts typed in the terminal, without times or replies"; }
     c.preview = first.content;
     const times = c.msgs.filter(m => m.ts).map(m => m.ts);
@@ -409,8 +415,13 @@ const docs = [];
     for (const c of d.chunks.filter(c => c.details.start != null)) {
       const k = "s" + c.details.start; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); byText.set(normText(c.content), groups.get(k));
     }
-    for (const c of d.chunks.filter(c => c.details.start == null)) {
+    const idGroup = id => [...groups.values()].find(g => g.some(c => c.details.chunk_id === id));
+    for (const c of d.chunks.filter(c => c.details.start == null && !c.details.copy_of)) {
       const t = normText(c.content); if (!byText.has(t)) { byText.set(t, []); groups.set("t" + t, byText.get(t)); } byText.get(t).push(c);
+    }
+    // a row that came back only in part goes with the chunk it is a piece of
+    for (const c of d.chunks.filter(c => c.details.start == null && c.details.copy_of)) {
+      const g = idGroup(c.details.copy_of); if (g) g.push(c); else groups.set("p" + c.n, [c]);
     }
     const byId = {};
     for (const g of groups.values()) {
@@ -514,7 +525,15 @@ function pills(host, apps, recsFor, current, onpick) {
   for (const r of del) { const m = method(r) || "Other"; methods[m] = (methods[m] || 0) + 1; }
   const sources = Object.entries(D.meta.apps || {});
   const linked = docs.filter(d => d.citedBy.length && d.statuses.includes("deleted_recovered"));
-  const findings = del.filter(r => r.type !== "event").sort(byTime);
+  // one line per document for its chunks, not one line per chunk
+  const chunkLine = {};
+  const findings = del.filter(r => r.type !== "event").sort(byTime).filter(r => {
+    if (r.type !== "document_chunk") return true;
+    const k = r.app + ":" + docTitle(r);
+    if (chunkLine[k]) { chunkLine[k].push(r); return false; }
+    chunkLine[k] = [r]; return true;
+  });
+  const chunkCount = r => (chunkLine[r.app + ":" + docTitle(r)] || [r]).length;
   document.getElementById("p-overview").innerHTML = `
   ${linked.length ? linked.map(d => {
       // removal time of the chunks the answers actually cited, not of later re-uploads
@@ -546,7 +565,7 @@ function pills(host, apps, recsFor, current, onpick) {
       <li><span class="badge b-partial">Partial</span> Part of the record was overwritten later; only what survived is shown</li></ul>
     </div>
     <div class="card pad"><h3>Recovered after deletion</h3>
-      ${findings.length ? `<ul class="plain">${findings.slice(0, 12).map(r => `<li><a class="jump" data-rec="${r.n}">${esc(r.type === "document_chunk" ? "Document chunk: " + docTitle(r) : r.type === "document" ? (r.details.reconstructed ? "Document rebuilt from chunks: " : r.details.kind === "extracted_text" ? "Document text: " : "Document record: ") + docTitle(r) : r.type === "file" ? "File: " + r.content : (r.type === "prompt" ? "Prompt: " : r.type === "chat" ? "Reply: " : "") + r.content.slice(0, 70))}</a> <span class="muted">· ${r.ts ? esc(utc(r.ts)) : "time unknown"}</span></li>`).join("")}</ul>${findings.length > 12 ? `<p class="muted">…and ${findings.length - 12} more in the Timeline tab.</p>` : ""}` : `<p class="muted">Nothing.</p>`}
+      ${findings.length ? `<ul class="plain">${findings.slice(0, 12).map(r => `<li><a class="jump" data-rec="${r.n}">${esc(r.type === "document_chunk" ? (chunkCount(r) > 1 ? `${chunkCount(r)} document chunks of ` : "Document chunk: ") + docTitle(r) : r.type === "document" ? (r.details.reconstructed ? "Document rebuilt from chunks: " : r.details.kind === "extracted_text" ? "Document text: " : "Document record: ") + docTitle(r) : r.type === "file" ? "File: " + r.content : (r.type === "prompt" ? "Prompt: " : r.type === "chat" ? "Reply: " : "") + r.content.slice(0, 70))}</a> <span class="muted">· ${r.ts ? esc(utc(r.ts)) : "time unknown"}</span></li>`).join("")}</ul>${findings.length > 12 ? `<p class="muted">…and ${findings.length - 12} more in the Timeline tab.</p>` : ""}` : `<p class="muted">Nothing.</p>`}
     </div>
   </div>`;
 })();

@@ -220,8 +220,8 @@ databases; the real apps still need the same test by hand).
   locations, and hashing skips Open WebUI's `cache/` and Ollama's `models/blobs/`. With no
   folder given, Open WebUI's Docker data folder is taken from `docker inspect` (read only, no
   guessing at folder names; otherwise name it with `--live <folder>`), so
-  `python -m tracellm.cli` alone covers all four apps. The default output is `tracellm-output/`
-  again, and the terminal names any evidence file whose hash changed (an app left running).
+  `python -m tracellm.cli` alone covers all four apps. The default output is `output/`,
+  and the terminal names any evidence file whose hash changed (an app left running).
 - **Report** (0.2.0): the Documents tab lists one entry per document with sub-tabs (full text,
   chunks in order, evidence, used in chats), knowledge bases and Ollama models in their own lists.
 - **`sqlite_deleted.py`, merged free blocks**: when neighbouring cells are deleted SQLite merges
@@ -252,6 +252,17 @@ databases; the real apps still need the same test by hand).
   twin (`_place_by_siblings`), and a chunk whose place truly cannot be known is shown after the
   text below a "place unknown" line instead of being joined into it. After the fix: 0 failures
   (every paragraph real and in order), and the reported % matched the true % within 1 point.
+- **Final test (12-13 Nov, real apps, one report)**: A3 live (100% vs original), A4 removed
+  from the workspace only (library live, 31 deleted chunks rebuilt 100% word for word), A2
+  rebuilt 100% with no original, A1 from the deleted chat, O3 live in knowledge base
+  fleet-records, O1 file deleted (its chunks were still live in Chroma: Open WebUI does not
+  remove a deleted file's vectors), Ollama app chat deleted and recovered with its reply,
+  79 files unchanged. Adding O3 and a new chat overwrote the space of the deleted Door Code chat,
+  the warehouse-notes row and the 70 deleted knowledge-base chunk copies (checked in the raw
+  bytes: they are gone). A deleted knowledge base is now also reported from the copy of its
+  name and description a chat kept when it used it; a recovered chunk with only its file name
+  joins the one document of that name; a recovered piece lying inside a fuller chunk counts as
+  a copy of it.
 
 ## Still untested
 
@@ -343,10 +354,10 @@ Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_delete
 ```
 pip install pylance pytsk3
 python -m tracellm.cli                     # this machine's apps, Open WebUI found via Docker
-python -m tracellm.cli <evidence> -o tracellm-output/<run name>
+python -m tracellm.cli <evidence> -o output/<run name>
 ```
 
-`tracellm-output/` (gitignored) is the default again; it was `output/` from 3 to 12 Nov.
+`output/` (gitignored) is the default.
 Use a fresh subfolder per run for disk images.
 
 `<evidence>` is an app data folder (or a folder containing several), or a raw disk image

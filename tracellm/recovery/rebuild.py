@@ -246,6 +246,15 @@ def _dedupe(chunks: list[Record]) -> list[tuple[Record, str]]:
         key = _norm(text)
         if key not in best or _quality((c, text)) > _quality(best[key]):
             best[key] = (c, text)
+    # a piece whose whole text lies inside another, no worse, piece (a row that came back only
+    # in part) adds nothing to the text: it is a copy of that chunk. A clean piece inside a
+    # damaged one (junk written after it) is kept, and the damaged one loses on position below.
+    for k in sorted(best, key=len):
+        holder = next((o for o in best if o != k and len(o) > len(k) and k in o
+                       and _quality(best[o])[:2] >= _quality(best[k])[:2]), None)
+        if holder is not None:
+            best[k][0].details["copy_of"] = best[holder][0].details.get("chunk_id")
+            del best[k]
     by_start: dict = {}
     out = []
     for piece in best.values():
@@ -510,20 +519,29 @@ def _adopt_orphans(chunks: list[Record]) -> None:
     """A deleted chunk can come back without the rows that named its document. When its text is
     also a chunk of a named document (or lies inside one), it is that document's chunk: it is
     filed there, marked as matched by text."""
-    known = [(_norm(_clean_chunk_text(r.content)), r) for r in chunks if _named(r)]
+    known = [(_norm(_clean_chunk_text(r.content)), r) for r in chunks if r.details.get("doc_key")]
     exact = {t: r for t, r in known if t}
+    keys_of_title: dict = {}
+    for _, k in known:
+        keys_of_title.setdefault(_extract_title(k), set()).add(k.details["doc_key"])
     for r in chunks:
-        if _named(r):
+        if r.details.get("doc_key"):
             continue
         t = _norm(_clean_chunk_text(r.content))
-        if len(t) < 40:
-            continue
-        match = exact.get(t) or next((k for kt, k in known if t in kt), None)
+        match = None
+        if len(t) >= 40:
+            match = exact.get(t) or next((k for kt, k in known if t in kt), None)
+        if match:
+            why = "text: the same text is a chunk of this document"
+        elif _named(r) and len(keys_of_title.get(_extract_title(r), ())) == 1:
+            # its file id was lost but its file name survived, and one document has that name
+            match = next(k for _, k in known if _extract_title(k) == _extract_title(r))
+            why = "file name: the only document of this name"
         if match:
             for key in ("doc_key", "title", "file_id"):
                 if match.details.get(key) is not None:
                     r.details.setdefault(key, match.details[key])
-            r.details["document_matched_by"] = "text: the same text is a chunk of this document"
+            r.details["document_matched_by"] = why
 
 
 def _drop_false_starts(chunks: list[Record]) -> None:
