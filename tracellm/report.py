@@ -204,6 +204,12 @@ input[type=search] { min-width:240px; flex:1; }
   text-transform:uppercase; letter-spacing:.04em; }
 .tbl tr.click { cursor:pointer; } .tbl tr.click:hover td { background:var(--surface2); }
 .tbl td.c { word-break:break-word; } .tbl td.t { white-space:nowrap; }
+/* timeline: the description gets the room, the time stacks UTC over local, a long source wraps */
+.tl td.t time { display:flex; flex-direction:column; gap:2px; }
+.tl td.t .local { margin-left:0; font-size:12px; }
+.tl td.n { white-space:nowrap; }
+.tl td.c { min-width:280px; width:40%; }
+.tl td.s { min-width:200px; max-width:320px; overflow-wrap:anywhere; font-size:11.5px; color:var(--muted); }
 .tblwrap { overflow-x:auto; }
 .hash { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; word-break:break-all; }
 .verdict { display:flex; gap:14px; align-items:center; }
@@ -246,7 +252,7 @@ const ALL_APPS = ["anythingllm", "openwebui", "ollama"];
 const STATUS = {
   live: ["Live", "Still visible in the app"],
   hidden: ["Hidden by app", "Still in the database, but the app no longer shows it (e.g. /reset)"],
-  deleted_recovered: ["Deleted · recovered", "The user deleted this; TraceLLM recovered it"],
+  deleted_recovered: ["Deleted · recovered", "The user deleted this. TraceLLM recovered it"],
 };
 const EVENT = {
   workspace_created: "Workspace created", document_uploaded: "Document uploaded to library",
@@ -273,7 +279,7 @@ const when = (iso, unknown = "Time unknown") => iso
   : `<span class="unk">${esc(unknown)}</span>`;
 const byTime = (a, b) => (a.ts ? Date.parse(a.ts) : Infinity) - (b.ts ? Date.parse(b.ts) : Infinity) || a.n - b.n;
 const badge = st => `<span class="badge b-${st}" title="${esc(STATUS[st][1])}">${esc(STATUS[st][0])}</span>`;
-const badges = r => badge(r.status) + (r.details.partial ? ` <span class="badge b-partial" title="Some bytes of this row were overwritten; what survived is shown">Partial${r.details.damaged ? " · " + esc(r.details.damaged) : ""}</span>` : "");
+const badges = r => badge(r.status) + (r.details.partial ? ` <span class="badge b-partial" title="Some bytes of this row were overwritten. What survived is shown">Partial${r.details.damaged ? " · " + esc(r.details.damaged) : ""}</span>` : "");
 function method(r) {
   const f = String(r.details.recovered_from || "");
   if (r.details.reconstructed) return "Rebuilt from recovered chunks";
@@ -289,7 +295,7 @@ function method(r) {
 function provenance(r) {
   const f = r.details.recovered_from;
   if (!f) return `Source: <code>${esc(r.source)}</code>`;
-  return `Recovered by ${esc(method(r))} — ${esc(f)} of <code>${esc(r.source)}</code>`;
+  return `Recovered by ${esc(method(r))}: ${esc(f)} of <code>${esc(r.source)}</code>`;
 }
 const appsIn = recs => ALL_APPS.filter(a => recs.some(r => r.app === a));
 // an evidence folder key: "ollama_app" is the Ollama desktop app's folder, "openwebui#2" a second folder
@@ -297,10 +303,11 @@ const appLabel = a => { const [base, n] = String(a).split("#"); return (base ===
 const short = id => String(id || "").slice(0, 8);
 
 /* ---------- lookups ---------- */
-const wsName = {}, threadName = {}, chatTitle = {};
+const wsName = {}, wsBySlug = {}, threadName = {}, chatTitle = {};
 for (const r of R) {
   const d = r.details;
   if (r.app === "anythingllm" && d.kind === "workspace" && d.workspace_id != null) wsName[d.workspace_id] = r.content.replace(/^workspace: /, "");
+  if (r.app === "anythingllm" && d.kind === "workspace" && d.slug) wsBySlug[d.slug] = r.content.replace(/^workspace: /, "");
   if (r.app === "anythingllm" && d.kind === "thread" && d.thread_id != null) threadName[d.thread_id] = r.content.replace(/^thread: /, "");
   if (r.type === "event" && d.chat_id && r.content.startsWith("chat: ")) chatTitle[r.app + ":" + d.chat_id] ??= r.content.slice(6);
 }
@@ -453,12 +460,21 @@ function docTags(d) {
   const kinds = d.evidence.map(i => i.details.kind);
   if (d.app === "anythingllm") {
     if (kinds.includes("chat_attachment")) add("Attached in a chat (not embedded)");
+    let unnamed = false;
     if (kinds.includes("library_file")) add("In the document library");
     if (kinds.includes("chat_source")) add("File gone: its text survives in a chat's saved sources", "gone");
     for (const i of d.evidence.filter(i => i.details.kind === "workspace_link" || (i.type === "document" && !i.details.kind && i.source.endsWith(".db")))) {
-      const ws = wsName[i.details.workspace_id] || (i.details.workspace_id != null ? "#" + i.details.workspace_id : "?");
-      if (i.status === "live") add(`Embedded in workspace: ${ws}`, "kb"); else add(`Removed from workspace: ${ws}`, "gone");
+      const ws = wsName[i.details.workspace_id] || (i.details.workspace_id != null ? "#" + i.details.workspace_id : null);
+      if (i.status === "live") add(`Embedded in workspace: ${ws || "unknown"}`, "kb");
+      else if (ws) add(`Removed from workspace: ${ws}`, "gone");
+      else unnamed = true;
     }
+    // the LanceDB table a removed chunk was in is named after its workspace: that names it too
+    for (const c of d.chunks) if (c.status === "deleted_recovered" && c.details.workspace_table)
+      add(`Removed from workspace: ${wsBySlug[c.details.workspace_table] || c.details.workspace_table}`, "gone");
+    if (unnamed && !tags.some(t => t.label.startsWith("Removed from workspace"))) add("Removed from a workspace", "gone");
+    if (d.chunks.some(c => c.status === "deleted_recovered" && c.source.startsWith("vector-cache")))
+      add("Chunks left behind in the vector cache", "gone");
   } else if (d.app === "openwebui") {
     for (const i of d.evidence.filter(i => i.type === "file")) {
       if ((i.details.chats || []).length) add("Uploaded in a chat");
@@ -553,7 +569,7 @@ function pills(host, apps, recsFor, current, onpick) {
   </div>
   <div class="grid two">
     <div class="card pad"><h3>Evidence examined</h3>
-      ${sources.length ? `<dl class="facts">${sources.map(([a, p]) => `<dt>${esc(appLabel(a))}</dt><dd class="mono">${esc(p)}</dd>`).join("")}</dl>` : `<p class="muted">—</p>`}
+      ${sources.length ? `<dl class="facts">${sources.map(([a, p]) => `<dt>${esc(appLabel(a))}</dt><dd class="mono">${esc(p)}</dd>`).join("")}</dl>` : `<p class="muted">-</p>`}
       ${D.meta.evidence ? `<dl class="facts"><dt>Input</dt><dd class="mono">${esc(D.meta.evidence)}</dd></dl>` : ""}
       <dl class="facts"><dt>Generated</dt><dd>${when(D.meta.generated)}</dd><dt>Tool</dt><dd>${esc(D.meta.tool)}</dd></dl>
     </div>
@@ -562,7 +578,7 @@ function pills(host, apps, recsFor, current, onpick) {
     </div>
     <div class="card pad"><h3>What the labels mean</h3>
       <ul class="plain">${Object.keys(STATUS).map(s => `<li>${badge(s)} ${esc(STATUS[s][1])}</li>`).join("")}
-      <li><span class="badge b-partial">Partial</span> Part of the record was overwritten later; only what survived is shown</li></ul>
+      <li><span class="badge b-partial">Partial</span> Part of the record was overwritten later. Only what survived is shown</li></ul>
     </div>
     <div class="card pad"><h3>Recovered after deletion</h3>
       ${findings.length ? `<ul class="plain">${findings.slice(0, 12).map(r => `<li><a class="jump" data-rec="${r.n}">${esc(r.type === "document_chunk" ? (chunkCount(r) > 1 ? `${chunkCount(r)} document chunks of ` : "Document chunk: ") + docTitle(r) : r.type === "document" ? (r.details.reconstructed ? "Document rebuilt from chunks: " : r.details.kind === "extracted_text" ? "Document text: " : "Document record: ") + docTitle(r) : r.type === "file" ? "File: " + r.content : (r.type === "prompt" ? "Prompt: " : r.type === "chat" ? "Reply: " : "") + r.content.slice(0, 70))}</a> <span class="muted">· ${r.ts ? esc(utc(r.ts)) : "time unknown"}</span></li>`).join("")}</ul>${findings.length > 12 ? `<p class="muted">…and ${findings.length - 12} more in the Timeline tab.</p>` : ""}` : `<p class="muted">Nothing.</p>`}
@@ -619,8 +635,9 @@ function renderConv(c) {
         ${c.start ? `${esc(utc(c.start))} → ${esc(utc(c.end))}` : "time unknown"}</div>
     </div>
     <div class="msgs">
-      ${usedDeleted.length ? `<div class="callout del"><b>Answers here used a document that was later removed</b>${usedDeleted.map(esc).join(", ")} — click a 📄 source to see the recovered text.</div>` : ""}
-      ${c.count.deleted_recovered ? `<div class="callout warn"><b>${c.count.deleted_recovered} of ${c.msgs.length} messages were deleted by the user</b>They are no longer in the app; TraceLLM rebuilt them from unused space inside the database file. Dashed bubbles = recovered.</div>` : ""}
+      ${usedDeleted.length ? `<div class="callout del"><b>Answers here used a document that was later removed</b>${usedDeleted.map(esc).join(", ")}. Click a 📄 source to see the recovered text.</div>` : ""}
+      ${c.count.deleted_recovered ? `<div class="callout warn"><b>${c.count.deleted_recovered} of ${c.msgs.length} messages were deleted by the user</b>They are no longer in the app. TraceLLM rebuilt them from unused space inside the database file. Dashed bubbles = recovered.</div>` : ""}
+      ${c.count.hidden ? `<div class="callout warn"><b>${c.count.hidden} of ${c.msgs.length} messages are hidden by the app</b>The user cleared them from the chat (for example with /reset), so the app no longer shows them. They were never deleted: they are still in the database, marked as not shown.</div>` : ""}
       ${msgs}
     </div>`;
 }
@@ -722,8 +739,9 @@ function docView(d) {
     const shown = textMode === "original" ? o : d.rebuilt;
     let note = "";
     if (o && d.rebuilt) note = `<div class="callout ok"><b>Rebuild check</b>The text put back together from the ${rb.total_chunks} chunk(s) matches <b style="display:inline">${pct(rb.percent_recovered)}</b> of the original, word for word. This shows the rebuild method works when the original is gone.</div>`;
-    else if (d.rebuilt) note = `<div class="callout ${d.statuses.includes("deleted_recovered") ? "del" : "warn"}"><b>The document itself was not found: this text is rebuilt from its chunks</b>${rb.total_chunks === 1 ? "It fits in one chunk, so that chunk is the whole text" : `${rb.total_chunks} chunks, put in order using ${esc(rb.order_method)}`}. Recovered: <b style="display:inline">${pct(rb.percent_recovered)}</b> <span class="muted">(measured against ${esc(rb.percent_basis)})</span>${rb.gaps ? `. ${rb.gaps} hole(s) where chunks are missing (about ${rb.missing_chars} characters)` : ""}.</div>`;
-    if (o && o.details.kind === "chat_source") note += `<div class="callout ${o.status === "deleted_recovered" ? "del" : "warn"}"><b>The file is gone: this text was kept with a chat answer</b>AnythingLLM stored it in the chat ${o.status === "deleted_recovered" ? "that was later deleted; the chat row was recovered from the database" : "that used it"}.${o.details.excerpt ? " Only the opening part was kept, so the end of the file is missing." : ""}</div>`;
+    else if (d.rebuilt) note = `<div class="callout ${d.statuses.includes("deleted_recovered") ? "del" : "warn"}"><b>${d.rebuilt.status === "live" && d.evidence.some(i => i.status === "deleted_recovered")
+      ? "The file was deleted, but the app kept its chunks: this text is rebuilt from them" : "The document itself was not found: this text is rebuilt from its chunks"}</b>${d.rebuilt.status === "live" && d.evidence.some(i => i.status === "deleted_recovered") ? "Deleting the file removed its record and its own copy of the text, but its chunks are still live in the app's vector database." : ""}${rb.total_chunks === 1 ? "It fits in one chunk, so that chunk is the whole text" : `${rb.total_chunks} chunks, put in order using ${esc(rb.order_method)}`}. Recovered: <b style="display:inline">${pct(rb.percent_recovered)}</b> <span class="muted">(measured against ${esc(rb.percent_basis)})</span>${rb.gaps ? `. ${rb.gaps} hole(s) where chunks are missing (about ${rb.missing_chars} characters)` : ""}.</div>`;
+    if (o && o.details.kind === "chat_source") note += `<div class="callout ${o.status === "deleted_recovered" ? "del" : "warn"}"><b>The file is gone: this text was kept with a chat answer</b>AnythingLLM stored it in the chat ${o.status === "deleted_recovered" ? "that was later deleted. The chat row was recovered from the database" : "that used it"}.${o.details.excerpt ? " Only the opening part was kept, so the end of the file is missing." : ""}</div>`;
     if (rb && rb.suspect_joins) note += `<div class="callout warn"><b>${rb.suspect_joins} place(s) where neighbouring chunks disagree</b>Their recorded positions say they overlap, but the text does not match: part of a recovered chunk was overwritten after it was deleted. Treat the text around those joins with care and check the single chunks in the Chunks tab.</div>`;
     body = `${note}${modes.length > 1 ? `<div class="seg">${modes.map(([m, l]) => `<button data-mode="${m}" aria-pressed="${m === textMode}">${l}</button>`).join("")}</div>` : ""}
       ${shown ? `<div class="muted" style="margin-bottom:6px">${shown.content.length} characters · ${textMode === "original" ? provenance(shown) : "joined from the chunks in the Chunks tab, overlap removed"}</div><pre class="doctext" id="rec${shown.n}">${esc(shown.content)}</pre>` : `<div class="empty">No text of this document was found in the evidence. See the Evidence tab for what was.</div>`}`;
@@ -742,17 +760,17 @@ function docView(d) {
       <div class="tags">${tagsHTML(d.tags)}</div>
       <div class="nums"><div><b>${d.groups.length}</b>chunk(s)${d.chunks.length > d.groups.length ? ` · ${d.chunks.length} stored copies` : ""}</div>
         ${rb ? `<div><b>${pct(rb.percent_recovered)}</b>${o ? "rebuild matches original" : "recovered from chunks"}</div>` : ""}
-        <div><b>${(o || d.rebuilt) ? (o || d.rebuilt).content.length : "—"}</b>characters of text</div>
+        <div><b>${(o || d.rebuilt) ? (o || d.rebuilt).content.length : "-"}</b>characters of text</div>
         <div><b>${used}</b>chat message(s) used it</div></div></div>
     <div class="subtabs">${tabs.map(([id, l, n]) => `<button data-sub="${id}" aria-selected="${id === docTab}">${l}${n != null ? `<span class="n">${n}</span>` : ""}</button>`).join("")}</div>
     <div class="docbody">${body}</div>`;
 }
 function kbView(k) {
   const files = [...k.files].map(f => { const d = docOfFile(k.app, f); return d ? `<li><a class="jump" data-doc="${d.id}">📄 ${esc(d.title)}</a> ${d.statuses.map(badge).join(" ")}</li>` : `<li><code>${esc(f)}</code> <span class="muted">file not found in the evidence</span></li>`; }).join("");
-  const rows = [["Description", esc(k.description || "—")], ["Created", when(k.ts)], ["Id", `<code>${esc(k.kid)}</code>`]];
+  const rows = [["Description", esc(k.description || "none")], ["Created", when(k.ts)], ["Id", `<code>${esc(k.kid)}</code>`]];
   if (k.row) rows.push(["Evidence", provenance(k.row)]);
   if (k.index) rows.push(["Search entry", `Open WebUI also keeps the name and description as one entry in the vector database, to search for the knowledge base itself: <code>${esc(k.index.source)}</code>, collection <code>knowledge-bases</code>. It is not document text.`]);
-  if (!k.row) rows.push(["Note", "The database row for this knowledge base was not found; what is shown comes from what still points at it."]);
+  if (!k.row) rows.push(["Note", "The database row for this knowledge base was not found. What is shown comes from what still points at it."]);
   return `<div class="dochead"><h2 style="margin:0">📚 ${esc(k.name)} ${badge(k.status)}</h2>
       <div class="tags"><span class="tag kb">Knowledge base</span></div></div>
     <div class="docbody">${facts(rows)}
@@ -764,7 +782,7 @@ function modelsView(app) {
   const ms = models.filter(m => m.app === app);
   return `<div class="dochead"><h2 style="margin:0">🧠 Models installed</h2><div class="muted">Which AI models were downloaded to this machine, from the model manifests.</div></div>
     <div class="docbody"><div class="tblwrap"><table class="tbl"><thead><tr><th>Model</th><th>Downloaded</th><th>Size</th><th>Manifest</th></tr></thead><tbody>
-    ${ms.map(m => `<tr id="rec${m.n}"><td><b>${esc(m.content)}</b> ${badges(m)}</td><td class="t">${when(m.ts)}</td><td class="t">${m.details.size ? (m.details.size / 1048576).toFixed(0) + " MB" : "—"}</td><td class="mono c">${esc(m.source)}${m.sha256 ? `<div class="hash muted">${esc(m.sha256)}</div>` : ""}</td></tr>`).join("")}
+    ${ms.map(m => `<tr id="rec${m.n}"><td><b>${esc(m.content)}</b> ${badges(m)}</td><td class="t">${when(m.ts)}</td><td class="t">${m.details.size ? (m.details.size / 1048576).toFixed(0) + " MB" : "-"}</td><td class="mono c">${esc(m.source)}${m.sha256 ? `<div class="hash muted">${esc(m.sha256)}</div>` : ""}</td></tr>`).join("")}
     </tbody></table></div></div>`;
 }
 function renderDocs() {
@@ -835,9 +853,9 @@ function renderTimeline() {
       <input type="search" id="tq" placeholder="Search text, file, id…">
       <select id="tapp"><option value="">All apps</option>${appsIn(R).map(a => `<option value="${a}">${APP[a]}</option>`).join("")}</select>
       <select id="tst"><option value="">All statuses</option>${Object.keys(STATUS).map(s => `<option value="${s}">${STATUS[s][0]}</option>`).join("")}</select>
-      <select id="tty"><option value="">All types</option>${types.map(t => `<option>${t}</option>`).join("")}</select>
+      <select id="tty"><option value="">All types</option>${types.map(t => `<option value="${t}">${t.replace("_", " ")}</option>`).join("")}</select>
     </div>
-    <div class="card tblwrap"><table class="tbl"><thead><tr><th>Time</th><th>App</th><th>Type</th><th>Status</th><th>What</th><th>Source</th></tr></thead><tbody id="tbody"></tbody></table></div>`;
+    <div class="card tblwrap"><table class="tbl tl"><thead><tr><th>Time</th><th>App</th><th>Type</th><th>Status</th><th>What</th><th>Source</th></tr></thead><tbody id="tbody"></tbody></table></div>`;
   const draw = () => {
     const q = document.getElementById("tq").value.toLowerCase(), fa = document.getElementById("tapp").value,
       fs = document.getElementById("tst").value, ft = document.getElementById("tty").value;
@@ -845,7 +863,7 @@ function renderTimeline() {
       && (!q || (r.content + " " + r.source + " " + JSON.stringify(r.details)).toLowerCase().includes(q)));
     document.getElementById("tbody").innerHTML = rows.map(r => {
       const what = r.type === "event" && EVENT[r.content] ? `${esc(EVENT[r.content])} <span class="muted mono">${esc(r.content)}</span>` : esc(r.content.slice(0, 160)) + (r.content.length > 160 ? "…" : "");
-      return `<tr class="click" data-n="${r.n}" id="tl${r.n}"><td class="t">${when(r.ts, "unknown")}</td><td>${esc(APP[r.app] || r.app)}</td><td>${esc(r.type)}</td><td>${badges(r)}</td><td class="c">${what}</td><td class="mono">${esc(r.source)}</td></tr>`;
+      return `<tr class="click" data-n="${r.n}" id="tl${r.n}"><td class="t">${when(r.ts, "unknown")}</td><td class="n">${esc(APP[r.app] || r.app)}</td><td class="n">${esc(r.type.replace("_", " "))}</td><td class="n">${badges(r)}</td><td class="c">${what}</td><td class="s mono">${esc(r.source)}</td></tr>`;
     }).join("") || `<tr><td colspan="6" class="empty">No records match.</td></tr>`;
   };
   host.querySelector(".filters").oninput = draw;
@@ -871,7 +889,7 @@ function renderIntegrity() {
         <div class="muted">${I.length} files fingerprinted · ${changed} modified · ${added} appeared · ${removed} disappeared</div></div></div>
       <div class="steps">
         <div class="step"><b>1 · Fingerprint before</b>TraceLLM computes a SHA-256 hash of every evidence file. A hash is a 64-character fingerprint: change one byte of the file and the fingerprint changes completely.</div>
-        <div class="step"><b>2 · Analyse read-only</b>The databases are opened read-only and recovery reads raw bytes; nothing is written back to the evidence.</div>
+        <div class="step"><b>2 · Analyse read-only</b>The databases are opened read-only and recovery reads raw bytes. Nothing is written back to the evidence.</div>
         <div class="step"><b>3 · Fingerprint after &amp; compare</b>Every file is hashed again. Identical fingerprints prove the files are exactly as they were (ISO/IEC 27037 preservation).</div>
       </div>
       <p class="muted" style="margin:12px 0 0">The full lists are also saved next to this report as <code>hashes_before.json</code> and <code>hashes_after.json</code>. Every record in this report carries the hash of the file it came from, so any finding can be checked against these lists.</p>
@@ -883,7 +901,7 @@ function renderIntegrity() {
     document.getElementById("ibody").innerHTML = I.filter(f => !q || f.path.toLowerCase().includes(q)).map(f => {
       const ok = f.before && f.before === f.after;
       const res = ok ? `<span class="badge b-live">✓ Match</span>` : !f.before ? `<span class="badge b-hidden">Appeared</span>` : !f.after ? `<span class="badge b-deleted_recovered">Disappeared</span>` : `<span class="badge b-deleted_recovered">✗ Changed</span>`;
-      return `<tr><td class="mono c">${esc(f.path)}</td><td class="hash">${esc(f.before || "—")}</td><td class="hash">${esc(f.after || "—")}</td><td>${res}</td></tr>`;
+      return `<tr><td class="mono c">${esc(f.path)}</td><td class="hash">${esc(f.before || "-")}</td><td class="hash">${esc(f.after || "-")}</td><td>${res}</td></tr>`;
     }).join("");
   };
   document.getElementById("iq").oninput = draw;

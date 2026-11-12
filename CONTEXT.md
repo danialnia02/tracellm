@@ -468,3 +468,24 @@ on where a given SQLite version places a new cell (it failed on 3.46.1 until it 
 independent of that).
 
 **Not installed or not tested**: Ollama (not on the host), Open WebUI, macOS.
+- **Extra test (13 Nov): /reset and a deleted workspace.** `/reset` in a TraceTest thread shows as
+  4 hidden messages. Deleting workspace TempCase removed its LanceDB table, but A5's chunks were
+  left in vector-cache (16, rebuilt 100% against the library copy) and the deleted chat came
+  back from free space with its answer cut off. Two fixes came out of it: `sqlite_deleted.py`
+  now marks a recovered row damaged when its text holds bytes of a later row (control
+  characters), keeps the text up to there and drops the columns after it (A4's old workspace
+  link had come back as "workspace 53"); and a reply whose JSON is cut off is read up to where
+  it breaks, with the sources whose titles survived, so the chat still links to A5.
+- **Proof that reused space is not shown as the old row (13 Nov).** A fuzz test (rows written,
+  deleted, new rows written on top, more deleted; 2,000 databases, journal and WAL) found
+  recovered rows showing values that were never written, with no warning: a newer row can
+  start anywhere inside a deleted row's bytes, even on its last byte, and the overwritten
+  bytes still decode (a date came out 0.12 s off). `sqlite_deleted.py` now proves each
+  recovered row instead of trusting it: (1) if another cell starts inside the row's bytes,
+  only the bytes before it are read and the row is partial (`_overwritten_from`); (2) text
+  holding control characters is cut back before them and later columns dropped
+  (`_mark_damage`); (3) a freelist trunk page's list of free pages is skipped; (4) the
+  parsers treat a time outside 2000-2100 as overwritten. The same test is in the self-test
+  (`_selftest_overwrite`): every recovered row is exactly a written row, or partial with only
+  values from one written row. Rule for the whole tool: show what the evidence proves, mark
+  what is damaged, drop what cannot be told apart.

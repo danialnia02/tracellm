@@ -82,9 +82,10 @@ def _time(value):
     default is 'YYYY-MM-DD HH:MM:SS' in UTC. Returns timezone-aware UTC, or None."""
     if isinstance(value, (int, float)) and value > 0:
         try:
-            return datetime.fromtimestamp(value, tz=timezone.utc)
+            t = datetime.fromtimestamp(value, tz=timezone.utc)
         except (ValueError, OSError, OverflowError):
             return None
+        return t if 2000 <= t.year <= 2100 else None
     m = re.match(r"(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.(\d+))?\s*(Z|[+-]\d\d:?\d\d)?", str(value or ""))
     if not m:
         return None
@@ -92,6 +93,8 @@ def _time(value):
         t = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return None
+    if not 2000 <= t.year <= 2100:
+        return None  # overwritten bytes in a recovered row, not a real time
     t = t.replace(microsecond=int((m.group(3) or "0")[:6].ljust(6, "0")))
     zone = m.group(4)
     if zone and zone != "Z":
@@ -157,6 +160,8 @@ def _parse_app_db(folder, records):
     for hit in hits:
         v = hit["values"]
         where = {"recovered_from": f"{hit['where']} page {hit['page']}", "partial": hit["partial"]}
+        if v.get("created_at") is not None and _time(v["created_at"]) is None:
+            where.update(partial=True, damaged="created_at unreadable")  # its bytes were overwritten
         if hit["table"] == "chats":
             records.append(Record(
                 timestamp=_time(v.get("created_at")), app="ollama", type="event",

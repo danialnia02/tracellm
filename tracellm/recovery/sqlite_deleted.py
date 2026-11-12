@@ -251,6 +251,45 @@ def parse_headless(db, q, ncols, alias_at, page_size, usable, end=None, min_payl
     return None
 
 
+def _cell_starts(db, o, counts, usable, end):
+    """Is there a table cell starting at offset o? Structure only: a payload length, a rowid
+    and a record header whose column count is one this database uses and whose declared sizes
+    add up to exactly the payload length, all inside the region."""
+    try:
+        payload_len, i = varint(db, o)
+        _, i = varint(db, i)
+        if not 4 <= payload_len <= MAX_PAYLOAD:
+            return False
+        header_len, j = varint(db, i)
+        if not 2 <= header_len < 200:
+            return False
+        types, stop = [], i + header_len
+        while j < stop:
+            t, j = varint(db, j)
+            types.append(t)
+        if j != stop or len(types) not in counts or 10 in types or 11 in types:
+            return False
+        if header_len + sum(serial_len(t) for t in types) != payload_len:
+            return False
+        n_local = local_size(payload_len, usable)
+        return i + n_local + (4 if n_local < payload_len else 0) <= end
+    except (IndexError, TypeError, struct.error):
+        return False
+
+
+def _overwritten_from(db, p, size, counts, usable, end):
+    """Offset inside the cell at [p, p+size) where a later row begins, or None.
+
+    A deleted row's space is reused piecemeal: a newer row can start anywhere inside it, even on
+    its last byte, and what it overwrote still decodes (a number just comes out different).
+    The newer row gives itself away because its own start is intact, so a cell that starts
+    inside this one means every byte from there on is no longer this row's."""
+    for o in range(p + 1, p + size):
+        if _cell_starts(db, o, counts, usable, end):
+            return o
+    return None
+
+
 def _tables(con):
     """{table: (columns, rowid_alias_column_or_None, [(declared type, not null)])} for
     ordinary rowid tables."""
@@ -290,6 +329,38 @@ def _fits(values, decls, alias_at, partial):
     return True
 
 
+_JUNK = set(range(0, 9)) | {11, 12} | set(range(14, 32)) | {0x7F, 0xFFFD}
+# the bytes that start the overwriting row (its length, rowid and column types) are often
+# ordinary letters before the first control character, so the cut goes back this far, to the
+# last space within it when there is one
+_BACKOFF = 16
+
+
+def _mark_damage(hit, cols):
+    """A deleted row whose bytes were partly overwritten by a later row can still parse as a
+    row: its text then holds the binary bytes of the other row (NUL and other control
+    characters, or bytes that are not valid text). From the first such column on, the row is not
+    trusted: that text is cut where the junk starts, the columns after it are dropped (their
+    bytes belong to the other row), and the row is marked partial, naming that column."""
+    for n, col in enumerate(cols):
+        v = hit["values"].get(col)
+        if not isinstance(v, str):
+            continue
+        bad = next((i for i, ch in enumerate(v) if ord(ch) in _JUNK), None)
+        if bad is None:
+            continue
+        cut = max(0, bad - _BACKOFF)
+        space = v.rfind(" ", cut, bad)
+        cut = space if space > 0 else cut
+        hit["values"][col] = v[:cut].rstrip() or None
+        for later in cols[n + 1:]:
+            hit["values"][later] = None
+        hit["partial"] = True
+        hit["damaged_from"] = col
+        return hit
+    return hit
+
+
 def _completeness(hit):
     """Rank two copies of one row: a whole row beats a partial one, then more text wins."""
     return (not hit["partial"],
@@ -309,10 +380,18 @@ def unused_regions(db, page_size, free):
     and leaves its bytes in the gap when it is deleted).
     """
     total = len(db) // page_size
+    # a freelist trunk page starts with the list of free pages SQLite wrote over the old
+    # contents: only the bytes after that list are leftovers
+    trunk_used, pg = {}, int.from_bytes(db[32:36], "big")
+    while pg and pg <= total and pg not in trunk_used:
+        base = (pg - 1) * page_size
+        count = int.from_bytes(db[base + 4:base + 8], "big")
+        trunk_used[pg] = 8 + 4 * min(count, page_size // 4 - 2)
+        pg = int.from_bytes(db[base:base + 4], "big")
     for pg in range(1, total + 1):
         base = (pg - 1) * page_size
         if pg in free:
-            yield pg, base, base + page_size, "freelist"
+            yield pg, base + trunk_used.get(pg, 0), base + page_size, "freelist"
             continue
         h = base + (100 if pg == 1 else 0)
         if db[h] != 0x0D:
@@ -403,6 +482,7 @@ def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
     con = sqlite_ro.connect(db_path)  # never writes side files into the evidence folder
     schema = _tables(con)
     results = []
+    counts = {len(c) for c, _, _ in schema.values()}
     for table, (cols, alias, decls) in schema.items():
         if tables and table not in tables:
             continue
@@ -428,6 +508,20 @@ def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
                         p += 1
                         continue
                 values, size = hit[1], hit[2]
+                if not partial and not cut:
+                    over = _overwritten_from(pool, p, size, counts, usable, end)
+                    if over is not None:
+                        # read again, trusting only the bytes before the later row
+                        if rowid is not None:
+                            redo = parse_cell(pool, p, len(cols), page_size, usable, over, min_payload)
+                            redo = redo and (redo[1], redo[3])
+                        else:
+                            redo = parse_headless(pool, p, len(cols), alias_at, page_size, usable, over, min_payload)
+                            redo = redo and (redo[0], redo[2])
+                        if not redo or not redo[1]:
+                            p = over  # nothing of this row can be trusted; go on at the later row
+                            continue
+                        values, partial, size = redo[0], True, over - p
                 if cut:
                     # its claimed length reaches past `end`, so it says nothing about the bytes
                     # in between: other rows may still start inside it
@@ -446,8 +540,8 @@ def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
                 if rowid in live_ids or tuple(values) in live \
                         or (rowid is None and _text(values) in live_text):
                     continue
-                hit = {"table": table, "rowid": rowid, "page": pg, "where": where,
-                       "partial": partial, "values": dict(zip(cols, values))}
+                hit = _mark_damage({"table": table, "rowid": rowid, "page": pg, "where": where,
+                                    "partial": partial, "values": dict(zip(cols, values))}, cols)
                 if key in seen:
                     # the same row can survive more than once; keep the most complete copy
                     n = seen[key]
@@ -474,9 +568,9 @@ def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
                     continue
                 if partial and rowid in history and not history[rowid]["partial"]:
                     continue  # keep the complete copy
-                history[rowid] = {"table": table, "rowid": rowid, "page": pgno,
-                                  "where": f"earlier page version ({label})", "partial": partial,
-                                  "values": dict(zip(cols, values))}
+                history[rowid] = _mark_damage({"table": table, "rowid": rowid, "page": pgno,
+                                               "where": f"earlier page version ({label})", "partial": partial,
+                                               "values": dict(zip(cols, values))}, cols)
         found = list(history.values()) + [r for r in found if r["rowid"] not in history]
         # a headless copy of a row already recovered with its rowid is the same row
         with_id = {_text(list(r["values"].values())) for r in found if r["rowid"] is not None}
@@ -546,7 +640,74 @@ def _selftest():
     assert varint(b"\x81\x00", 0) == (128, 2)
     assert local_size(100, 4096) == 100
     assert local_size(9000, 4096) < 4061
-    print(f"selftest ok ({len(rows)} deleted rows recovered, one via overflow pages)")
+    checked = _selftest_overwrite()
+    print(f"selftest ok ({len(rows)} deleted rows recovered, one via overflow pages; "
+          f"{checked} rows recovered after new rows were written over deleted ones, none wrong)")
+
+
+def _selftest_overwrite(seeds=range(40)):
+    """Rows are written, some deleted, new rows written on top, more deleted, as an app in use
+    does. Every row that comes back must be exactly a row that was written, or be marked
+    partial with every value it still shows taken from one written row. A value that was never
+    written (bytes of a later row read as this row's) is a failure. Seeds 37 and others here
+    are ones that failed before the check for a later row starting inside a recovered row."""
+    import random
+    import shutil
+
+    words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike".split()
+    cols = ["id", "docId", "filename", "docpath", "workspaceId", "metadata", "createdAt"]
+    checked = 0
+    for seed in list(seeds) + [117, 164, 188, 449, 957]:
+        for wal in (False, True):
+            rng = random.Random(seed)
+            text = lambda lo, hi: " ".join(rng.choice(words) for _ in range(rng.randint(lo, hi)))
+            folder = tempfile.mkdtemp(prefix="tracellm-selftest-")
+            path = str(Path(folder) / "t.db")
+            db = sqlite3.connect(path)
+            db.execute("PRAGMA secure_delete=OFF")
+            if wal:
+                db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE docs (id INTEGER PRIMARY KEY, docId TEXT NOT NULL, filename TEXT NOT NULL, "
+                       "docpath TEXT NOT NULL, workspaceId INTEGER NOT NULL, metadata TEXT, createdAt INTEGER NOT NULL)")
+            written = []
+
+            def add(n):
+                for _ in range(n):
+                    row = ("doc-%06d" % rng.randrange(10 ** 6), text(2, 8) + ".txt",
+                           "custom-documents/" + text(1, 4).replace(" ", "_") + ".json",
+                           rng.randrange(1, 9), text(0, 120) or None, 1790000000000 + rng.randrange(10 ** 9))
+                    cur = db.execute("INSERT INTO docs VALUES (NULL,?,?,?,?,?,?)", row)
+                    written.append((cur.lastrowid,) + row)
+                db.commit()
+
+            add(rng.randint(10, 60))
+            ids = [r[0] for r in written]
+            for i in rng.sample(ids, rng.randint(1, len(ids))):
+                db.execute("DELETE FROM docs WHERE id=?", (i,))
+            db.commit()
+            add(rng.randint(1, 30))  # new activity on top of the deleted rows
+            if rng.random() < 0.5:
+                live = [r[0] for r in db.execute("SELECT id FROM docs")]
+                for i in rng.sample(live, rng.randint(0, len(live))):
+                    db.execute("DELETE FROM docs WHERE id=?", (i,))
+                db.commit()
+                add(rng.randint(0, 10))
+            db.close()
+            for h in recover(path, ["docs"]):
+                v = [h["values"][c] for c in cols]
+                if not h["partial"]:
+                    ok = any(v[1:] == list(w[1:]) and v[0] in (None, w[0]) for w in written)
+                else:
+                    ok = any(all(a is None or a == b or (isinstance(a, str) and isinstance(b, str) and a in b)
+                                 for a, b in zip(v, w)) for w in written)
+                # the parsers reject a time outside 2000-2100 and mark that row damaged
+                if not ok and isinstance(v[6], int) and not 946684800000 <= v[6] <= 4102444800000:
+                    ok = any(v[1:6] == list(w[1:6]) for w in written)
+                assert ok, ("a recovered row shows a value that was never written", seed, wal, h)
+                checked += 1
+            sqlite_ro._cleanup() if hasattr(sqlite_ro, "_cleanup") else None
+            shutil.rmtree(folder, ignore_errors=True)
+    return checked
 
 
 if __name__ == "__main__":

@@ -64,6 +64,31 @@ def _header_facts(text):
                        "published": (fields.get("published") or "").strip() or None})
 
 
+def _salvage_response(resp):
+    """(answer text, sources) from a reply whose JSON is cut off (a recovered row whose tail
+    was overwritten). The answer is read up to where it breaks off, and each source whose title
+    survived is kept with its id, so the chat still links to the document it used."""
+    if not isinstance(resp, str) or not resp.lstrip().startswith("{"):
+        return resp, []
+    m = re.search(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)', resp)
+    if not m:
+        return resp, []
+    raw = m.group(1).rstrip("\\")
+    try:
+        text = json.loads(f'"{raw}"', strict=False)
+    except json.JSONDecodeError:
+        text = raw
+    sources, seen = [], set()
+    for obj in re.finditer(r'\{[^{}]*?"title"\s*:\s*"([^"]+)"[^{}]*', resp[m.end():]):
+        title = obj.group(1)
+        sid = re.search(r'"id"\s*:\s*"([^"]+)"', obj.group(0))
+        key = (title, sid.group(1) if sid else None)
+        if key not in seen:
+            seen.add(key)
+            sources.append({"title": title, "id": key[1]})
+    return text, sources
+
+
 def _chat_records(row, status, records, extra=None):
     """Prompt + reply Records for one workspace_chats row (live, hidden or recovered)."""
     extra = extra or {}
@@ -83,7 +108,7 @@ def _chat_records(row, status, records, extra=None):
         text = resp_data.get("text", resp)
         sources = resp_data.get("sources", [])
     except (json.JSONDecodeError, TypeError):
-        text, sources = resp, []
+        text, sources = _salvage_response(resp)
     records.append(Record(
         timestamp=_ts(row["createdAt"]),
         app="anythingllm", type="chat", status=status,
@@ -146,6 +171,9 @@ def _parse_deleted_rows(db_path, records):
             rtype, content = "document", v["filename"]
             extra = {"kind": "workspace_link", "doc_id": v["docId"], "doc_path": v["docpath"],
                      "workspace_id": v["workspaceId"], **_doc_facts(v.get("metadata"))}
+            if not extra.get("title") and v["filename"]:
+                # the stored name is "<file name>-<uuid>.json"; a damaged row may keep only part
+                extra["title"] = re.sub(r"-[0-9a-f]{8}(-[0-9a-f-]*)?(\.json)?$", "", v["filename"])
         elif hit["table"] == "workspaces":
             rtype, content = "event", f"workspace: {v['name']}"
             extra = {"kind": "workspace", "workspace_id": v["id"], "slug": v["slug"]}
@@ -159,7 +187,12 @@ def _parse_deleted_rows(db_path, records):
             content=content or "",
             source_file="anythingllm.db", sha256="",
             details={"recovered_from": f"{hit['where']} page {hit['page']}",
-                     "partial": hit["partial"], **extra},
+                     "partial": hit["partial"], **extra,
+                     **({"damaged": f"overwritten by a later row from '{hit['damaged_from']}' on"}
+                        if hit.get("damaged_from") else {}),
+                     **({"partial": True, "damaged": "createdAt unreadable"}
+                        if v.get("createdAt") is not None and _ts(v["createdAt"]) is None
+                        and not hit.get("damaged_from") else {})},
         ))
 
 

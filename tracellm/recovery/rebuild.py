@@ -354,10 +354,10 @@ def _order_pieces(chunks: list[Record]) -> tuple[list[tuple[Record, str]], str]:
                 guessed += 1
         how = "the position the app recorded for each chunk"
         if pinned:
-            how += (f"; {pinned} chunk(s) with no recorded position placed by the stored order of "
+            how += (f". {pinned} chunk(s) with no recorded position placed by the stored order of "
                     "their own copy, pinned to the chunks it shares with the positioned copy")
         if loose:
-            how += f"; {len(loose)} chunk(s) with no recorded position placed by the text they share"
+            how += f". {len(loose)} chunk(s) with no recorded position placed by the text they share"
             if guessed:
                 how += f" ({guessed} could not be placed and are shown after the text, apart from it)"
         return placed, how
@@ -370,7 +370,7 @@ def _order_pieces(chunks: list[Record]) -> tuple[list[tuple[Record, str]], str]:
     ordered = [by_text.pop(t) for t in texts if t in by_text] + list(by_text.values())
     guessed = sum(1 for x, y in zip(texts, texts[1:]) if not _get_overlap(x, y))
     if guessed:
-        return ordered, (f"the text the chunks share; {guessed} of {len(ordered) - 1} joins "
+        return ordered, (f"the text the chunks share. {guessed} of {len(ordered) - 1} joins "
                          "share no text, so the order there is not certain")
     return ordered, "the text the chunks share"
 

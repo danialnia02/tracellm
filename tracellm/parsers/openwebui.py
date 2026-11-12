@@ -28,9 +28,11 @@ def _ts(epoch):
     if not epoch:
         return None
     try:
-        return datetime.fromtimestamp(float(epoch), tz=timezone.utc)
+        t = datetime.fromtimestamp(float(epoch), tz=timezone.utc)
     except (ValueError, OSError, OverflowError, TypeError):
         return None
+    # a recovered row can carry overwritten bytes; a time outside this range is not a real one
+    return t if 2000 <= t.year <= 2100 else None
 
 
 def _connect(db_path):
@@ -328,6 +330,8 @@ def _parse_deleted(folder, db_path, records):
         if table == "knowledge_file" and v["id"] in live_links:
             continue
         where = {"recovered_from": f"{hit['where']} page {hit['page']}", "partial": hit["partial"]}
+        if v.get("created_at") is not None and _ts(v["created_at"]) is None:
+            where.update(partial=True, damaged="created_at unreadable")  # its bytes were overwritten
         if table == "file":
             names[v["id"]] = v["filename"]
             text = _file_records(folder, v, links, "deleted_recovered", records, where)
