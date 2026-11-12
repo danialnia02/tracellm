@@ -154,6 +154,60 @@ one action). Open WebUI runs SQLite in **WAL mode**, so `webui.db-wal` and older
   study, no tool, no apps), bring2lite / FQLite / SQLite Dissect (generic rows, no app semantics,
   cannot read LanceDB).
 
+## Changes of 12 Nov 2026 (rebuild, documents, Ollama, evidence safety)
+
+Verified on Yue Heng's real AnythingLLM Desktop, Open WebUI v0.13.0 (Docker) and Ollama 0.40.16
+data, and on **simulated** many-chunk evidence (rows written by a script into copies of the real
+databases; the real apps still need the same test by hand).
+
+- **Evidence was being changed.** Opening a WAL-mode database (`webui.db`, Ollama's `db.sqlite`)
+  with `mode=ro` creates `-wal`/`-shm` files when they are missing (after a clean shutdown) and
+  rewrites `-shm` when they exist. `tracellm/sqlite_ro.py` now opens such a database `immutable`,
+  or from a temporary copy when the WAL has content. Every parser and `recover()` go through it.
+- **`rebuild.py`** groups by the parser's `doc_key` (not the title), keeps one copy of each chunk
+  (same text ignoring spacing, or same recorded position; complete and clean copies win), orders
+  by recorded position, then stored order, then shared text, and reports a real
+  `percent_recovered` with what it is measured against. `rebuild_records()` is shared by both
+  parsers. A rebuilt document is checked against the original text when that still exists.
+- **AnythingLLM**: `direct-uploads/` (files attached straight to a chat) are parsed; they are not
+  embedded, and a chat answer cites their id. A vector-cache file is named
+  `uuid5(URL namespace, docpath)`, which ties an orphaned cache file to a recovered workspace
+  link row. `wordCount` is `text.split(" ")`, so the same count on the rebuilt text gives the
+  percentage. Chunks carry the embed time (first Lance version they are in).
+- **Open WebUI**: `chat_message.content` is JSON (a quoted string), `sources` names the files an
+  answer was given, `file.data.content` holds the extracted text, `chat_file`/`knowledge_file`
+  say where a file was used. A file in a knowledge base has its chunks twice (collection
+  `file-<id>` and the knowledge base's own collection); both are reported, one is rebuilt. The
+  `knowledge-bases` collection is one entry per knowledge base, reported as an event, not text.
+  Chunk rows carry `start_index`, `file_id` and `size`; the recovery asks for rows down to 12
+  bytes for this table so the positions of deleted chunks come back.
+- **Ollama**: the desktop app keeps its chats in `%LOCALAPPDATA%\Ollama\db.sqlite` (WAL mode)
+  and the server log there records every `/api/chat` with a local time; the nearest log line
+  with a UTC offset gives the zone. `~/.ollama/history` holds prompts typed at `ollama run`.
+  Ollama does not store what Open WebUI or AnythingLLM send it. The app-database parsing is
+  covered by a self-test only: no real chat was made in the Ollama app yet.
+- **CLI**: several evidence folders in one run, `--live` to add this machine's default
+  locations, and hashing skips Open WebUI's `cache/` and Ollama's `models/blobs/`. With no
+  folder given, Open WebUI's Docker data folder is taken from `docker inspect` (read only, no
+  guessing at folder names; otherwise name it with `--live <folder>`), so
+  `python -m tracellm.cli` alone covers all four apps. The default output is `tracellm-output/`
+  again, and the terminal names any evidence file whose hash changed (an app left running).
+- **Report** (0.2.0): the Documents tab lists one entry per document with sub-tabs (full text,
+  chunks in order, evidence, used in chats), knowledge bases and Ollama models in their own lists.
+- **`sqlite_deleted.py`, merged free blocks**: when neighbouring cells are deleted SQLite merges
+  them into one free block, so the 4-byte header no longer states the single cell's size and the
+  old exact-size test dropped the cell. A cell is now also read when the rest of the block is a
+  freed cell (its stale header accounts for the bytes left over, or a whole cell starts there).
+  On Yue Heng's real AnythingLLM database this brought back a sixth deleted chat
+  ("summarize the document", 23 Sep 08:35:03 UTC, thread 2) with no false rows added.
+- **Silently damaged chunks**: a deleted chunk row can come back with its start intact and its
+  tail overwritten by another row's text, not marked partial. `rebuild.py` reports every join
+  where two chunks' recorded positions say they overlap but their text does not
+  (`suspect_joins`), and the report warns on that document.
+- **Short overlaps** are trimmed only when they are whole lines (as AnythingLLM's splitter makes
+  them), so a word that repeats across a join by chance is not cut.
+- `python -m tracellm.selftest` runs all eight self-checks; `parsers/openwebui.py` has one now.
+
 ## Still untested
 
 1. Does `cleanup-orphan-documents` (an AnythingLLM background job) eventually delete the orphaned
@@ -194,7 +248,8 @@ In order:
    content, delete a document and a workspace as the last action, shut down, export the disk, run it.
 4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
 5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
-6. **`recovery/rebuild.py`** (rebuild documents from chunks, Emily): still a stub. Ask whether it is started.
+6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov). Still to do: run the
+   four-file test on the real apps (embed, attach, knowledge base, chat upload, then delete).
 7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
 8. **E01 images**: decide whether E01 stays in scope. If not, remove it from the CLI help and the tracked
    `libewf` wheel; if yes, test it.
@@ -228,7 +283,8 @@ tracellm/
   parsers/anythingllm.py chats, documents, Lance versions   (Yue Heng; Lance diff + deleted rows by Danial)
   parsers/openwebui.py                                      (Naqib)
   recovery/sqlite_deleted.py                                (Emily's area; done by Danial)
-  recovery/rebuild.py                                       (Emily) — still a stub
+  recovery/rebuild.py                                       (Emily)
+  sqlite_ro.py                                              opens evidence databases without touching them
 experiments/             proofs of concept + results README — NOT the tool, rewrite properly
 ```
 
@@ -240,10 +296,12 @@ Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_delete
 
 ```
 pip install pylance pytsk3
-python -m tracellm.cli <evidence> -o output/<run name>
+python -m tracellm.cli                     # this machine's apps, Open WebUI found via Docker
+python -m tracellm.cli <evidence> -o tracellm-output/<run name>
 ```
 
-`output/` (repo root, gitignored) is the default. Use a fresh subfolder per run.
+`tracellm-output/` (gitignored) is the default again; it was `output/` from 3 to 12 Nov.
+Use a fresh subfolder per run for disk images.
 
 `<evidence>` is an app data folder (or a folder containing several), or a raw disk image
 (`.dd`, `.raw`, or a VMware `-flat.vmdk`). For an image it finds the app folders inside,

@@ -50,7 +50,7 @@ Not yet verified: Open WebUI, Ollama on a real install, Linux and macOS, E01 ima
 | Danial | App detection (Win/Linux/macOS), hashing, Ollama, HTML/CSV report, integration | `cli.py`, `parsers/ollama.py` |
 | Yu Heng | AnythingLLM: chats, documents, LanceDB version recovery (version diff is done) | `parsers/anythingllm.py` |
 | Naqib | Open WebUI: chats, files, live ChromaDB chunks (not yet verified) | `parsers/openwebui.py` |
-| Emily | Rebuilding documents from chunks (deleted SQLite rows are done) | `recovery/rebuild.py` (still a stub), `recovery/sqlite_deleted.py` |
+| Emily | Rebuilding documents from chunks (deleted SQLite rows are done) | `recovery/rebuild.py`, `recovery/sqlite_deleted.py` |
 
 ## How the pieces connect
 
@@ -71,11 +71,29 @@ pip install -e .
 ```
 
 Run the whole tool on a data folder or a raw disk image (`.dd`, `.raw`, VMware `-flat.vmdk`).
-Results go to `output/` in the repo root, which is gitignored so evidence never gets committed.
-Give each run its own subfolder, because a reused folder keeps old extracted files:
+With no folder given, it examines the apps on this machine: AnythingLLM Desktop, Ollama and the
+Ollama app from their fixed install locations. Open WebUI in Docker keeps its data in a folder
+the user chose, so the tool does not guess it: it takes it only from Docker's own record of the
+container (`docker inspect`, read only, when Docker Desktop is open). Otherwise name the folder
+with `--live`, which adds it to this machine's apps. Quit the apps first, or their files change
+while they are read:
 
 ```bash
-python -m tracellm.cli path/to/evidence -o output/my-run
+python -m tracellm.cli
+python -m tracellm.cli --live C:\owui-data      # plus an Open WebUI folder Docker cannot report
+```
+
+Results go to `tracellm-output/` in the folder you run from (gitignored, so evidence never gets
+committed). Each run overwrites it; use `-o` to keep runs apart, especially for disk images,
+because a reused folder keeps old extracted files.
+
+To examine copied evidence instead, name the folder(s) or a disk image. Only what is named is
+examined; `--live` adds this machine's apps on top:
+
+```bash
+python -m tracellm.cli path/to/evidence -o tracellm-output/case1
+python -m tracellm.cli path/to/anythingllm path/to/open-webui-data
+python -m tracellm.cli --live D:\copied-evidence
 ```
 
 Open `report.html` in the output folder, or filter `timeline.csv` for `deleted_recovered`.
@@ -87,13 +105,23 @@ Run your own parser on a data folder while developing:
 python -m tracellm.parsers.anythingllm path/to/anythingllm/storage
 ```
 
-Self-checks (each takes a few seconds):
+All self-checks in one go (about a minute, needs no evidence):
+
+```bash
+python -m tracellm.selftest
+```
+
+Or one at a time:
 
 ```bash
 python -m tracellm.recovery.sqlite_deleted --selftest
 python -m tracellm.image --selftest
 python -m tracellm.carve --selftest
 python -m tracellm.parsers.anythingllm --selftest
+python -m tracellm.parsers.openwebui --selftest
+python -m tracellm.parsers.ollama --selftest
+python -m tracellm.recovery.rebuild --selftest
+python -m tracellm.sqlite_ro
 ```
 
 ## Rules

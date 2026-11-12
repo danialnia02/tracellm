@@ -1,13 +1,16 @@
 """AnythingLLM chats, documents and LanceDB chunks (incl. old versions). Owner: Yu Heng."""
 import json
+import re
 import sqlite3
+import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tracellm import sqlite_ro
 from tracellm.recovery.sqlite_deleted import recover
 from tracellm.record import Record
-from tracellm.recovery.rebuild import rebuild
+from tracellm.recovery.rebuild import rebuild_records
 
 
 def _ts(ms):
@@ -20,6 +23,45 @@ def _ts(ms):
         return None
     # a recovered row can carry damaged bytes; a time outside this range is not a real one
     return t if 2000 <= t.year <= 2100 else None
+
+
+def _doc_key(title, published):
+    """What ties a document's pieces together: its library file, its workspace link and its
+    chunks all carry the same title and the same 'published' stamp (set once, at upload). Two
+    uploads of one file get different stamps, so they stay two documents."""
+    return f"{title}|{published}" if title and published else (title or None)
+
+
+def _doc_facts(meta):
+    """The fields every copy of a document's metadata has (library file, workspace link row,
+    chunk row, cache entry): {title, published, doc_key, doc_words, source_url}."""
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta, strict=False)
+        except (json.JSONDecodeError, TypeError):
+            meta = {}
+    if not isinstance(meta, dict):
+        return {}
+    title, published = meta.get("title"), meta.get("published")
+    words = meta.get("wordCount")
+    facts = {"title": title, "published": published, "doc_key": _doc_key(title, published),
+             "doc_words": int(words) if isinstance(words, (int, float)) and words > 0 else None,
+             "source_url": meta.get("url") or None}
+    return {k: v for k, v in facts.items() if v is not None}
+
+
+_HEADER = re.compile(r"<document_metadata>(.*?)</document_metadata>", re.S)
+
+
+def _header_facts(text):
+    """Title and published stamp from the <document_metadata> header AnythingLLM puts at the
+    top of every chunk, for a chunk whose own columns were not recovered."""
+    m = _HEADER.search(text or "")
+    if not m:
+        return {}
+    fields = dict(line.split(":", 1) for line in m.group(1).strip().splitlines() if ":" in line)
+    return _doc_facts({"title": (fields.get("sourceDocument") or "").strip() or None,
+                       "published": (fields.get("published") or "").strip() or None})
 
 
 def _chat_records(row, status, records, extra=None):
@@ -53,9 +95,7 @@ def _chat_records(row, status, records, extra=None):
 
 
 def _connect(db_path):
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    return db
+    return sqlite_ro.connect(db_path, sqlite3.Row)
 
 
 def _parse_chats(db_path, records):
@@ -83,8 +123,8 @@ def _parse_structure(db_path, records):
             records.append(Record(
                 timestamp=_ts(v["createdAt"]), app="anythingllm", type="document", status="live",
                 content=v["filename"] or "", source_file="anythingllm.db", sha256="",
-                details={"doc_id": v["docId"], "doc_path": v["docpath"],
-                         "workspace_id": v["workspaceId"]}))
+                details={"kind": "workspace_link", "doc_id": v["docId"], "doc_path": v["docpath"],
+                         "workspace_id": v["workspaceId"], **_doc_facts(v["metadata"])}))
 
 
 def _parse_deleted_chats(db_path, records):
@@ -104,8 +144,8 @@ def _parse_deleted_rows(db_path, records):
         v = hit["values"]
         if hit["table"] == "workspace_documents":
             rtype, content = "document", v["filename"]
-            extra = {"doc_id": v["docId"], "doc_path": v["docpath"],
-                     "workspace_id": v["workspaceId"]}
+            extra = {"kind": "workspace_link", "doc_id": v["docId"], "doc_path": v["docpath"],
+                     "workspace_id": v["workspaceId"], **_doc_facts(v.get("metadata"))}
         elif hit["table"] == "workspaces":
             rtype, content = "event", f"workspace: {v['name']}"
             extra = {"kind": "workspace", "workspace_id": v["id"], "slug": v["slug"]}
@@ -147,7 +187,7 @@ def _attached_documents(folder):
     if not db_path.is_file():
         return None
     try:
-        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        db = sqlite_ro.connect(db_path)
         rows = db.execute("SELECT d.docpath, w.name FROM workspace_documents d "
                           "LEFT JOIN workspaces w ON w.id = d.workspaceId").fetchall()
     except sqlite3.Error:
@@ -170,7 +210,9 @@ def _parse_documents(folder, records):
             data = json.loads(f.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
-        details = {"title": data.get("title"), "doc_source": data.get("docSource")}
+        details = {"kind": "library_file", "title": data.get("title"),
+                   "doc_source": data.get("docSource"), **_doc_facts(data),
+                   "doc_path": f"custom-documents/{f.name}"}
         if attached is not None:
             workspaces = attached.get(f.name)
             details["attachment"] = (f"attached to workspace: {', '.join(workspaces)}"
@@ -181,6 +223,39 @@ def _parse_documents(folder, records):
             content=data.get("pageContent", ""),
             source_file=f"documents/custom-documents/{f.name}", sha256="",
             details=details,
+        ))
+
+
+_UUID_TAIL = re.compile(r"-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[.]json$", re.I)
+
+
+def _parse_direct_uploads(folder, records):
+    """Files attached straight to a chat message (the paperclip, or a file dropped on the chat).
+    AnythingLLM keeps their text in direct-uploads/ and does not embed them, so there are no
+    chunks: the JSON file is the whole document. A chat answer that used one cites its id."""
+    up_dir = folder / "direct-uploads"
+    if not up_dir.is_dir():
+        return
+    for f in sorted(up_dir.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        m = _UUID_TAIL.search(f.name)
+        upload_id = (m.group(1) if m else None) or data.get("id") or f.stem
+        title = data.get("title") or (f.name[:m.start()] if m else f.stem)
+        facts = _doc_facts(data)
+        facts.pop("doc_key", None)
+        records.append(Record(
+            timestamp=datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc),
+            app="anythingllm", type="document", status="live",
+            content=data.get("pageContent", "") or "",
+            source_file=f"direct-uploads/{f.name}", sha256="",
+            details={"kind": "chat_attachment", "title": title, "upload_id": upload_id,
+                     "doc_key": f"direct:{upload_id}", "doc_source": data.get("docSource"),
+                     "time_is": "file modified time", **facts},
         ))
 
 
@@ -217,21 +292,25 @@ def _parse_lance(folder, records):
         if not history or history[-1][0] != versions[-1]["version"]:
             continue  # newest version unreadable: cannot tell live from deleted
         readable = True
-        life = {}  # chunk id -> [row, first index, last index]
+        life = {}  # chunk id -> [row, first index, last index, place in the table]
         for n, (_, _, rows) in enumerate(history):
-            for cid, row in rows.items():
-                life.setdefault(cid, [row, n, n])[2] = n
-        for cid, (row, first, last) in life.items():
+            for place, (cid, row) in enumerate(rows.items()):
+                life.setdefault(cid, [row, n, n, place])[2] = n
+        for cid, (row, first, last, place) in life.items():
             seen.add(cid)
-            details = {"chunk_id": cid, "title": row.get("title"), "workspace_table": table.stem}
+            # rows of one document are written together and in reading order, so the place in
+            # the table is the chunk's place in the document
+            details = {"chunk_id": cid, "title": row.get("title"), "workspace_table": table.stem,
+                       "seq": place, "added_at": history[first][1].isoformat(),
+                       "added_in_version": history[first][0],
+                       **(_doc_facts(row) or _header_facts(row.get("text")))}
             if last == len(history) - 1:
                 live.add(cid)
-                status, when = "live", None
+                status, when = "live", history[first][1]
                 details["lance_version"] = history[-1][0]
             else:
                 status, when = "deleted_recovered", history[last + 1][1]
                 details.update(recovered_from=f"LanceDB version {history[last][0]}",
-                               added_at=history[first][1].isoformat(),
                                removed_in_version=history[last + 1][0])
             records.append(Record(
                 timestamp=when,
@@ -245,6 +324,14 @@ def _parse_lance(folder, records):
     return seen, (live if readable else None)
 
 
+def _cache_names(records):
+    """{vector-cache file name: document path}. AnythingLLM names a document's cache file
+    uuid5(URL namespace, document path), so a cache file whose document is gone can still be
+    tied to the path in a workspace link row, live or recovered."""
+    paths = {r.details.get("doc_path") for r in records if r.type == "document"}
+    return {f"{uuid.uuid5(uuid.NAMESPACE_URL, p)}.json": p for p in paths if p}
+
+
 def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
     """Orphaned vector-cache JSON — chunk text + vectors survive workspace deletion.
 
@@ -255,6 +342,7 @@ def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
     vc_dir = folder / "vector-cache"
     if not vc_dir.is_dir():
         return
+    names = _cache_names(records)
     for f in sorted(vc_dir.glob("*.json")):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
@@ -266,14 +354,17 @@ def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
         if isinstance(data, list):
             # the cache is a list of lists: one inner list per embedded batch
             chunks = [c for item in data for c in (item if isinstance(item, list) else [item])]
-            for chunk in chunks:
+            for place, chunk in enumerate(chunks):
                 if not isinstance(chunk, dict):
                     continue
                 meta = chunk.get("metadata", {})
                 text = meta.get("text", "")
                 if not text or chunk.get("id") in skip:
                     continue
-                details = {"chunk_id": chunk.get("id"), "title": meta.get("title")}
+                details = {"chunk_id": chunk.get("id"), "title": meta.get("title"), "seq": place,
+                           **(_doc_facts(meta) or _header_facts(text))}
+                if f.name in names:
+                    details["doc_path"] = names[f.name]
                 if lance_live is not None:
                     details["recovered_from"] = "vector-cache (in no current LanceDB table)"
                 records.append(Record(
@@ -304,29 +395,16 @@ def parse(folder: str) -> list[Record]:
                    _parse_events):
             step(fn, db_path, records)
     step(_parse_documents, folder, records)
+    step(_parse_direct_uploads, folder, records)
     seen, live = step(_parse_lance, folder, records) or (set(), None)
     step(_parse_vector_cache, folder, records, seen, live)
 
-    chunk_records = [r for r in records if r.type == "document_chunk"]
-    rebuilt_docs = rebuild(chunk_records)
-
-    for doc in rebuilt_docs:
-        if doc["chunks_recovered"] > 1:
-            records.append(Record(
-                timestamp=None,
-                app="anythingllm",
-                type="document",
-                status=doc["status"],
-                content=doc["text"],
-                source_file=f"Rebuilt from {doc['chunks_recovered']} vector chunks",
-                sha256="",
-                details={
-                    "title": doc["title"],
-                    "reconstructed": True,
-                    "total_chunks": doc["chunks_recovered"],
-                    "char_count": doc["char_count"]
-                }
-            ))
+    # Rebuild each document from its chunks. Where the library file still exists its text is
+    # the original, so the rebuilt text is checked against it.
+    originals = {r.details["doc_key"]: r.content for r in records
+                 if r.type == "document" and r.details.get("kind") == "library_file"
+                 and r.details.get("doc_key") and r.content}
+    records.extend(step(rebuild_records, "anythingllm", records, originals) or [])
 
     return records
 

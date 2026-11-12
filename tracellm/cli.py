@@ -1,6 +1,12 @@
-"""Entry point: tracellm <evidence folder> -o <output folder>. Owner: Danial.
+"""Entry point: tracellm [evidence ...] [--live] -o <output folder>. Owner: Danial.
 
 Flow: find app folders -> hash every file -> run each parser -> hash again -> write HTML + CSV.
+
+    tracellm                       the apps installed on this machine (default locations)
+    tracellm <folder>              an evidence folder, or a parent folder holding several
+    tracellm <folder> <folder>     several folders, one report
+    tracellm --live <folder>       this machine's default locations AND the folders given
+    tracellm disk.dd               a disk image
 """
 import argparse
 import csv
@@ -17,6 +23,7 @@ PARSERS = {
     "anythingllm": "tracellm.parsers.anythingllm",
     "openwebui": "tracellm.parsers.openwebui",
     "ollama": "tracellm.parsers.ollama",
+    "ollama_app": "tracellm.parsers.ollama",  # the Ollama desktop app's own data folder
 }
 
 
@@ -28,9 +35,12 @@ def hash_file(path):
     return h.hexdigest()
 
 
-# Bundled application files that are never evidence (AnythingLLM Desktop ships a 5 GB Ollama
-# runtime and an embedding model). Skipped from hashing only; Ollama's own models/ is evidence.
-NOT_EVIDENCE = {"anythingllm": {"engines", "models"}}
+# Program files that are never evidence, skipped from hashing only: AnythingLLM Desktop ships a
+# 5 GB Ollama runtime and an embedding model; Open WebUI downloads its embedding, speech and
+# image models into cache/; Ollama's model weights are multi-gigabyte files already named by
+# their own SHA-256 (the manifests that say which models are installed are hashed).
+NOT_EVIDENCE = {"anythingllm": ("engines", "models"), "openwebui": ("cache",),
+                "ollama": ("models/blobs",)}
 
 
 def hash_folder(folder, skip=()):
@@ -39,7 +49,7 @@ def hash_folder(folder, skip=()):
     manifest = {}
     for f in sorted(folder.rglob("*")):
         rel = f.relative_to(folder)
-        if rel.parts[0] in skip:
+        if any(rel.as_posix() == s or rel.as_posix().startswith(s + "/") for s in skip):
             continue
         try:
             if f.is_file():
@@ -49,7 +59,8 @@ def hash_folder(folder, skip=()):
     return manifest
 
 
-_APP_LABELS = {"anythingllm": "AnythingLLM", "openwebui": "Open WebUI", "ollama": "Ollama"}
+_APP_LABELS = {"anythingllm": "AnythingLLM", "openwebui": "Open WebUI", "ollama": "Ollama",
+               "ollama_app": "Ollama app"}
 
 # what the summary calls each record type, in the order it lists them
 _KINDS = [("Chat messages", ("prompt", "chat")), ("Document text", ("document_chunk",)),
@@ -57,8 +68,28 @@ _KINDS = [("Chat messages", ("prompt", "chat")), ("Document text", ("document_ch
           ("Models", ("model",))]
 
 
+def _base(app):
+    """'openwebui#2' (a second Open WebUI folder in the same run) -> 'openwebui'."""
+    return app.split("#")[0]
+
+
 def _label(app):
-    return _APP_LABELS.get(app, app)
+    base, _, n = app.partition("#")
+    return _APP_LABELS.get(base, base) + (f" ({n})" if n else "")
+
+
+def _merge(found, more):
+    """Add the app folders in `more` to `found`. A second folder of the same app is kept
+    under 'app#2' so both are hashed and parsed."""
+    for app, folder in more.items():
+        if any(Path(f).resolve() == Path(folder).resolve() for f in found.values()):
+            continue
+        key, n = app, 1
+        while key in found:
+            n += 1
+            key = f"{app}#{n}"
+        found[key] = folder
+    return found
 
 
 def _counts(records):
@@ -75,7 +106,7 @@ def _counts(records):
 def run_parsers(apps, hash_before):
     records = []
     for app, folder in apps.items():
-        mod_name = PARSERS.get(app)
+        mod_name = PARSERS.get(_base(app))
         if not mod_name:
             continue
         line = f"      {_label(app):<12} "  # printed after parsing, below any warnings
@@ -135,10 +166,14 @@ def main():
     p = argparse.ArgumentParser(
         prog="tracellm",
         description="Forensic recovery of chats and documents from local LLM apps")
-    p.add_argument("evidence", nargs="?",
-                   help="evidence folder (app data dir, or parent containing them), "
-                        "or a disk image (.dd/.raw/.E01/.vhd)")
-    p.add_argument("-o", "--output", default="output", help="output directory")
+    p.add_argument("evidence", nargs="*",
+                   help="evidence folder(s): an app data folder, or a parent folder holding "
+                        "several; or one disk image (.dd/.raw/.E01/.vhd). With none, the apps "
+                        "installed on this machine are examined")
+    p.add_argument("--live", action="store_true",
+                   help="also examine the apps found in this machine's default install "
+                        "locations, on top of the folders given")
+    p.add_argument("-o", "--output", default="tracellm-output", help="output directory")
     args = p.parse_args()
 
     out = Path(args.output)
@@ -147,27 +182,45 @@ def main():
 
     # --- detect ---
     image_records = []
-    if args.evidence and Path(args.evidence).is_file():
+    images = [e for e in args.evidence if Path(e).is_file()]
+    if images:
+        if len(args.evidence) > 1 or args.live:
+            sys.exit("A disk image is examined on its own: pass just the image.")
         from tracellm.image import extract
-        print(f"[1/5] Reading disk image {args.evidence}")
-        apps, image_records = extract(args.evidence, out / "extracted")
+        print(f"[1/5] Reading disk image {images[0]}")
+        apps, image_records = extract(images[0], out / "extracted")
         if not apps and not image_records:
-            sys.exit(f"No LLM app data found in image: {args.evidence}")
+            sys.exit(f"No LLM app data found in image: {images[0]}")
     else:
-        where = args.evidence or "the default install locations"
-        print(f"[1/5] Looking for LLM app data in {where}")
-        apps = detect(Path(args.evidence)) if args.evidence else auto_detect()
+        places = list(args.evidence)
+        if args.live or not places:
+            places.append("the default install locations")
+        print(f"[1/5] Looking for LLM app data in {', '.join(places)}")
+        apps = {}
+        for folder in args.evidence:
+            if not Path(folder).is_dir():
+                print(f"      warning: {folder} is not a folder, skipped")
+                continue
+            found = detect(Path(folder))
+            if not found:
+                print(f"      warning: no LLM app data recognised in {folder}")
+            _merge(apps, found)
+        if args.live or not args.evidence:
+            _merge(apps, auto_detect())
         if not apps:
             sys.exit("      Nothing found. Pass the app's data folder: "
                      "python -m tracellm.cli <folder>")
-    for app in PARSERS:
+    for app in list(PARSERS) + [a for a in apps if a not in PARSERS]:
         print(f"      {_label(app):<12} {apps[app] if app in apps else 'not found'}")
+    if not images and (args.live or not args.evidence) and "openwebui" not in apps:
+        print("      (Open WebUI's data folder was not found: open Docker Desktop so it can be "
+              "asked, or name the folder, e.g. --live D:\\my-owui-folder)")
 
     # --- hash before ---
     print("[2/5] Fingerprinting evidence files (SHA-256) ...", end=" ", flush=True)
     hash_before = {}
     for app, folder in apps.items():
-        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(app, ())).items():
+        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(_base(app), ())).items():
             hash_before[f"{app}/{rel}"] = h
     print(f"{len(hash_before)} file(s)")
 
@@ -179,10 +232,15 @@ def main():
     print("[4/5] Fingerprinting again to prove nothing changed ...", end=" ", flush=True)
     hash_after = {}
     for app, folder in apps.items():
-        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(app, ())).items():
+        for rel, h in hash_folder(folder, NOT_EVIDENCE.get(_base(app), ())).items():
             hash_after[f"{app}/{rel}"] = h
-    differ = sum(hash_before.get(f) != hash_after.get(f) for f in set(hash_before) | set(hash_after))
-    print(f"all {len(hash_after)} unchanged" if not differ else f"WARNING: {differ} file(s) differ")
+    differ = sorted(f for f in set(hash_before) | set(hash_after) if hash_before.get(f) != hash_after.get(f))
+    print(f"all {len(hash_after)} unchanged" if not differ else f"WARNING: {len(differ)} file(s) differ")
+    for f in differ:
+        print(f"      changed: {f}")
+    if differ:
+        print("      TraceLLM only reads; a file changes like this when its app is still running "
+              "and writing to it. Quit the app (also from the system tray) and run again.")
 
     # --- output ---
     print("[5/5] Writing report")
@@ -192,7 +250,10 @@ def main():
         json.dump(hash_after, f, indent=2)
 
     write_csv(records, out / "timeline.csv")
-    meta = {"evidence": str(Path(args.evidence).resolve()) if args.evidence else "(auto-detected)",
+    given = [str(Path(e).resolve()) for e in args.evidence]
+    if args.live or not given:
+        given.append("(this machine's default install locations)")
+    meta = {"evidence": ", ".join(given),
             "apps": {app: str(Path(folder).resolve()) for app, folder in apps.items()}}
     write_html(records, hash_before, hash_after, out / "report.html", meta)
 
