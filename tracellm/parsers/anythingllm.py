@@ -286,6 +286,41 @@ def _parse_vector_cache(folder, records, skip=frozenset(), lance_live=None):
                 ))
 
 
+def _parse_deleted_files(folder, records, seen):
+    """Document and vector-cache JSON recovered from a disk image (image.py puts deleted files
+    in _deleted/, with the folder path joined by underscores). Chunks already reported from
+    LanceDB are skipped."""
+    deleted = folder / "_deleted"
+    if not deleted.is_dir():
+        return
+    where = "disk image (file table record)"
+    for f in sorted(deleted.glob("documents_custom-documents_*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        records.append(Record(
+            timestamp=None, app="anythingllm", type="document", status="deleted_recovered",
+            content=data.get("pageContent", ""), source_file=f"_deleted/{f.name}", sha256="",
+            details={"title": data.get("title"), "doc_source": data.get("docSource"),
+                     "recovered_from": where}))
+    for f in sorted(deleted.glob("vector-cache_*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        for item in data if isinstance(data, list) else []:
+            for chunk in item if isinstance(item, list) else [item]:
+                meta = chunk.get("metadata", {}) if isinstance(chunk, dict) else {}
+                if meta.get("text") and chunk.get("id") not in seen:
+                    records.append(Record(
+                        timestamp=None, app="anythingllm", type="document_chunk",
+                        status="deleted_recovered", content=meta["text"],
+                        source_file=f"_deleted/{f.name}", sha256="",
+                        details={"chunk_id": chunk.get("id"), "title": meta.get("title"),
+                                 "recovered_from": where}))
+
+
 def parse(folder: str) -> list[Record]:
     folder = Path(folder)
     records = []
@@ -306,6 +341,7 @@ def parse(folder: str) -> list[Record]:
     step(_parse_documents, folder, records)
     seen, live = step(_parse_lance, folder, records) or (set(), None)
     step(_parse_vector_cache, folder, records, seen, live)
+    step(_parse_deleted_files, folder, records, seen)
 
     chunk_records = [r for r in records if r.type == "document_chunk"]
     rebuilt_docs = rebuild(chunk_records)

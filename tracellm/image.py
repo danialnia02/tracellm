@@ -13,6 +13,7 @@ after the file-system pass. On a TRIM-enabled SSD freed blocks are erased within
 so expect this to work on virtual disks and spinning drives.
 """
 import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -179,6 +180,126 @@ def _copy_tree(fs, app, app_dir, target, offset):
     return live, records
 
 
+def _names(f):
+    """[(parent inode, parent sequence, namespace, name)] from a record's $FILE_NAME attributes."""
+    import pytsk3
+
+    out = []
+    for attr in f:
+        if attr.info.type == pytsk3.TSK_FS_ATTR_TYPE_NTFS_FNAME:
+            raw = f.read_random(0, attr.info.size, attr.info.type, attr.info.id)
+            ref = int.from_bytes(raw[:8], "little")
+            out.append((ref & 0xFFFFFFFFFFFF, ref >> 48, raw[65],
+                        raw[66:66 + 2 * raw[64]].decode("utf-16-le", "replace")))
+    return out
+
+
+def _best_name(f):
+    """The record's long name and its parent, or None. Prefers a non-DOS (8.3) name."""
+    names = _names(f)
+    if not names:
+        return None
+    parent, seq, _ns, name = min(names, key=lambda n: n[2] == 2)
+    return parent, seq, name
+
+
+def _dir_path(fs, inum, seq, cache):
+    """Path of a directory record from its parent chain, or None if the chain is broken
+    (a parent record that was reused no longer matches the sequence number stored in the child)."""
+    import pytsk3
+
+    if inum == 5:
+        return ""
+    if inum in cache:
+        return cache[inum]
+    cache[inum] = None  # also stops loops
+    try:
+        d = fs.open_meta(inum)
+        meta = d.info.meta
+        if (not meta or meta.type != pytsk3.TSK_FS_META_TYPE_DIR
+                or not int(meta.flags) & pytsk3.TSK_FS_META_FLAG_ALLOC or meta.seq != seq):
+            return None
+        best = _best_name(d)
+        up = best and _dir_path(fs, best[0], best[1], cache)
+        cache[inum] = None if up is None else f"{up}/{best[2]}"
+    except (OSError, IndexError):
+        pass
+    return cache[inum]
+
+
+def _intact(path, rel):
+    """True/False when the file's own format can be checked, None when it cannot.
+    Freed space is often reused, and a record then reads back someone else's bytes."""
+    name = rel.lower()
+    try:
+        if name.endswith(".json"):
+            json.loads(path.read_bytes())
+            return True
+        if name.endswith(".lance"):
+            from lance.file import LanceFileReader
+            LanceFileReader(str(path)).read_all()
+            return True
+        if name.endswith((".db", ".sqlite", ".sqlite3")):
+            return path.read_bytes()[:16] == b"SQLite format 3\x00"
+    except Exception:
+        return False
+    return None
+
+
+def _recover_unlinked(fs, app, app_dir, target, offset, have):
+    """Deleted NTFS files whose directory entry is gone but whose file-table (MFT) record is not.
+
+    A directory walk only lists deleted names while they linger in the directory index, so
+    this scans the table itself and rebuilds each path from the parent references. Windows
+    reuses freed records and clusters quickly, so the data is checked: a file whose format
+    does not read back is reported as overwritten, with its name, size and times, but no content.
+    """
+    import pytsk3
+
+    if not fs.info.ftype & pytsk3.TSK_FS_TYPE_NTFS_DETECT:
+        return []
+    records, cache = [], {}
+    prefix = app_dir.rstrip("/") + "/"
+    for inum in range(fs.info.first_inum, fs.info.last_inum + 1):
+        try:
+            f = fs.open_meta(inum)
+            meta = f.info.meta
+            if (not meta or int(meta.flags) & pytsk3.TSK_FS_META_FLAG_ALLOC
+                    or meta.type != pytsk3.TSK_FS_META_TYPE_REG or not meta.size):
+                continue
+            best = _best_name(f)
+            up = best and _dir_path(fs, best[0], best[1], cache)
+        except (OSError, IndexError):
+            continue
+        if up is None or not f"{up}/{best[2]}".startswith(prefix):
+            continue
+        full = f"{up}/{best[2]}"
+        if full in have:
+            continue
+        rel = full[len(prefix):]
+        out = target / "_deleted" / _mangle(rel)
+        saved = _save(f, out)
+        ok = _intact(out, rel) if saved else False
+        if saved and ok is False:
+            out.unlink(missing_ok=True)
+        kept = bool(saved) and ok is not False
+        records.append(Record(
+            timestamp=_when(meta),
+            app=app,
+            type="file",
+            status="deleted_recovered",
+            content=rel,
+            source_file=f"_deleted/{_mangle(rel)}" if kept else "",
+            sha256=saved[1] if kept else "",
+            details={"recovered_from": "disk image (file table record)",
+                     "image_path": full,
+                     "size": meta.size,
+                     "data": "intact" if ok else "unverified" if kept else "overwritten",
+                     "partition_offset": offset},
+        ))
+    return records
+
+
 def extract(image_path, dest):
     """Extract every app data folder from a disk image.
 
@@ -197,6 +318,8 @@ def extract(image_path, dest):
                 continue  # first partition that holds the app wins
             target = dest / app
             live, recovered = _copy_tree(fs, app, app_dir, target, offset)
+            recovered += _recover_unlinked(fs, app, app_dir, target, offset,
+                                           {r.details["image_path"] for r in recovered})
             if not live and not recovered:
                 continue
             apps[app] = target
