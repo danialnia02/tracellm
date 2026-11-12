@@ -259,6 +259,40 @@ def _parse_direct_uploads(folder, records):
         ))
 
 
+_CUT = "...continued on in source document..."
+
+
+def _cited_documents(records):
+    """Text of a document kept inside a chat answer's sources, for a document found nowhere else.
+
+    AnythingLLM saves the text it gave the model with each answer. When the document itself is
+    gone (a paperclip file is removed with its thread), that copy, often only its opening part,
+    is what remains, so it is reported as the document, with the chat it came from."""
+    held = {r.details.get("title") for r in records
+            if r.type in ("document", "document_chunk") and r.details.get("title")}
+    best = {}
+    for r in records:
+        if r.type != "chat":
+            continue
+        for s in r.details.get("sources") or []:
+            title, text = s.get("title"), s.get("text")
+            if not title or not isinstance(text, str) or not text.strip() or title in held:
+                continue
+            if title not in best or len(text) > len(best[title][1].get("text", "")):
+                best[title] = (r, s)
+    for title, (r, s) in best.items():
+        text = s["text"]
+        cut = _CUT in text
+        records.append(Record(
+            timestamp=r.timestamp, app="anythingllm", type="document", status=r.status,
+            content=text.replace(_CUT, "").rstrip(), source_file=r.source_file, sha256="",
+            details={"kind": "chat_source", "title": title, "doc_key": f"cited:{title}",
+                     "upload_id": s.get("id"), "doc_source": s.get("chunkSource"),
+                     "excerpt": cut, "cited_in_thread": r.details.get("thread_id"),
+                     "recovered_from": r.details.get("recovered_from"),
+                     "time_is": "time of the chat answer that kept it"}))
+
+
 def _parse_lance(folder, records):
     """LanceDB chunks, newest version and every earlier one.
 
@@ -398,6 +432,7 @@ def parse(folder: str) -> list[Record]:
     step(_parse_direct_uploads, folder, records)
     seen, live = step(_parse_lance, folder, records) or (set(), None)
     step(_parse_vector_cache, folder, records, seen, live)
+    step(_cited_documents, records)
 
     # Rebuild each document from its chunks. Where the library file still exists its text is
     # the original, so the rebuilt text is checked against it.

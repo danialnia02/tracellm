@@ -370,7 +370,7 @@ const kbName = (app, kid) => (kbs.find(k => k.app === app && k.kid === kid) || {
 
 /* ---------- documents ---------- */
 const DOC_TYPES = ["document", "document_chunk", "file"];
-const TEXT_KINDS = ["library_file", "extracted_text", "chat_attachment"];
+const TEXT_KINDS = ["library_file", "extracted_text", "chat_attachment", "chat_source"];
 function docTitle(r) {
   if (r.details.title) return r.details.title;
   const c = r.content.split(/[\\/]/).pop();
@@ -443,6 +443,7 @@ function docTags(d) {
   if (d.app === "anythingllm") {
     if (kinds.includes("chat_attachment")) add("Attached in a chat (not embedded)");
     if (kinds.includes("library_file")) add("In the document library");
+    if (kinds.includes("chat_source")) add("File gone: its text survives in a chat's saved sources", "gone");
     for (const i of d.evidence.filter(i => i.details.kind === "workspace_link" || (i.type === "document" && !i.details.kind && i.source.endsWith(".db")))) {
       const ws = wsName[i.details.workspace_id] || (i.details.workspace_id != null ? "#" + i.details.workspace_id : "?");
       if (i.status === "live") add(`Embedded in workspace: ${ws}`, "kb"); else add(`Removed from workspace: ${ws}`, "gone");
@@ -627,6 +628,10 @@ function evidenceHTML(r) {
     label = "Chat attachment file";
     rows.push(["What it is", "A file the user attached straight to a chat message. AnythingLLM keeps its text in <code>direct-uploads/</code> and does not embed it, so it has no chunks."]);
     rows.push(["File time", when(r.ts)]);
+  } else if (d.kind === "chat_source") {
+    label = "Text kept with a chat answer";
+    rows.push(["What it is", "AnythingLLM saves the text it gave the AI with each answer. The document itself is gone (a file attached to a chat is removed with its thread), so this copy is what remains." + (d.excerpt ? " AnythingLLM saved only the opening part: the rest was cut off when the answer was stored." : "")]);
+    if (d.cited_in_thread != null) rows.push(["Kept in", `thread #${esc(d.cited_in_thread)} · the answer of ${when(r.ts)}`]);
   } else if (d.kind === "upload") {
     label = "Uploaded file (database row)";
     rows.push(["Uploaded", when(r.ts)]);
@@ -674,6 +679,8 @@ function chunkHTML(g, n) {
     const d = c.details, rows = [["Stored in", `${esc(copyLabel(c))} <span class="muted">· <code>${esc(c.source)}</code></span>`]];
     if (d.chunk_id) rows.push(["Chunk id", `<code>${esc(d.chunk_id)}</code>`]);
     if (d.start != null) rows.push(["Position in file", `character ${esc(d.start)}`]);
+    else if (d.start_recorded != null) rows.push(["Position in file", `recorded as ${esc(d.start_recorded)}, not used <span class="muted">(${esc(d.start_ignored)})</span>`]);
+    if (d.document_matched_by) rows.push(["Document", `matched by ${esc(d.document_matched_by)} <span class="muted">(the rows naming it were not recovered)</span>`]);
     if (d.added_at) rows.push(["Embedded", when(d.added_at)]);
     if (c.status === "deleted_recovered" && d.removed_in_version != null) rows.push(["Removed", `${when(c.ts)} <span class="muted">(LanceDB version ${esc(d.removed_in_version)})</span>`]);
     if (d.recovered_from) rows.push(["Evidence", provenance(c)]);
@@ -687,7 +694,7 @@ function chunkHTML(g, n) {
 }
 function docView(d) {
   const rb = d.rebuilt ? d.rebuilt.details : null, o = d.original;
-  const modes = [o && ["original", o.details.kind === "chat_attachment" ? "Attached file text" : "Original text"], d.rebuilt && ["rebuilt", "Rebuilt from chunks"]].filter(Boolean);
+  const modes = [o && ["original", o.details.kind === "chat_attachment" ? "Attached file text" : o.details.kind === "chat_source" ? "Text kept in the chat" : "Original text"], d.rebuilt && ["rebuilt", "Rebuilt from chunks"]].filter(Boolean);
   if (!modes.some(m => m[0] === textMode)) textMode = modes[0] ? modes[0][0] : null;
   const used = d.citedBy.length + d.attachedTo.length;
   const tabs = [["text", "Full text", null], ["chunks", "Chunks", d.groups.length], ["evidence", "Evidence", d.evidence.length], ["chats", "Used in chats", used]];
@@ -697,12 +704,13 @@ function docView(d) {
     let note = "";
     if (o && d.rebuilt) note = `<div class="callout ok"><b>Rebuild check</b>The text put back together from the ${rb.total_chunks} chunk(s) matches <b style="display:inline">${pct(rb.percent_recovered)}</b> of the original, word for word. This shows the rebuild method works when the original is gone.</div>`;
     else if (d.rebuilt) note = `<div class="callout ${d.statuses.includes("deleted_recovered") ? "del" : "warn"}"><b>The document itself was not found: this text is rebuilt from its chunks</b>${rb.total_chunks === 1 ? "It fits in one chunk, so that chunk is the whole text" : `${rb.total_chunks} chunks, put in order using ${esc(rb.order_method)}`}. Recovered: <b style="display:inline">${pct(rb.percent_recovered)}</b> <span class="muted">(measured against ${esc(rb.percent_basis)})</span>${rb.gaps ? `. ${rb.gaps} hole(s) where chunks are missing (about ${rb.missing_chars} characters)` : ""}.</div>`;
+    if (o && o.details.kind === "chat_source") note += `<div class="callout ${o.status === "deleted_recovered" ? "del" : "warn"}"><b>The file is gone: this text was kept with a chat answer</b>AnythingLLM stored it in the chat ${o.status === "deleted_recovered" ? "that was later deleted; the chat row was recovered from the database" : "that used it"}.${o.details.excerpt ? " Only the opening part was kept, so the end of the file is missing." : ""}</div>`;
     if (rb && rb.suspect_joins) note += `<div class="callout warn"><b>${rb.suspect_joins} place(s) where neighbouring chunks disagree</b>Their recorded positions say they overlap, but the text does not match: part of a recovered chunk was overwritten after it was deleted. Treat the text around those joins with care and check the single chunks in the Chunks tab.</div>`;
     body = `${note}${modes.length > 1 ? `<div class="seg">${modes.map(([m, l]) => `<button data-mode="${m}" aria-pressed="${m === textMode}">${l}</button>`).join("")}</div>` : ""}
       ${shown ? `<div class="muted" style="margin-bottom:6px">${shown.content.length} characters · ${textMode === "original" ? provenance(shown) : "joined from the chunks in the Chunks tab, overlap removed"}</div><pre class="doctext" id="rec${shown.n}">${esc(shown.content)}</pre>` : `<div class="empty">No text of this document was found in the evidence. See the Evidence tab for what was.</div>`}`;
   } else if (docTab === "chunks") {
     body = d.groups.length ? `<p class="muted" style="margin:0 0 10px">The app cut the document into these pieces to search it. They are shown in reading order${rb && rb.total_chunks > 1 ? ` (decided from ${esc(rb.order_method)})` : ""}; click one to read it and see where each copy was found.</p>${d.groups.map((g, n) => chunkHTML(g, n + 1)).join("")}`
-      : `<div class="empty">This document has no chunks${d.evidence.some(i => i.details.kind === "chat_attachment") ? ": a file attached straight to a chat is not embedded." : " in the evidence."}</div>`;
+      : `<div class="empty">This document has no chunks${d.evidence.some(i => ["chat_attachment", "chat_source"].includes(i.details.kind)) ? ": a file attached straight to a chat is not embedded." : " in the evidence."}</div>`;
   } else if (docTab === "evidence") {
     body = d.evidence.length ? `<div class="card">${d.evidence.map(evidenceHTML).join("")}</div>` : `<div class="empty">Nothing but chunks is left of this document: no file, and no database row naming it.</div>`;
   } else {

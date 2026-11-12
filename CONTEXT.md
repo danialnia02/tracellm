@@ -207,6 +207,21 @@ databases; the real apps still need the same test by hand).
 - **Short overlaps** are trimmed only when they are whole lines (as AnythingLLM's splitter makes
   them), so a word that repeats across a join by chance is not cut.
 - `python -m tracellm.selftest` runs all eight self-checks; `parsers/openwebui.py` has one now.
+- **Delete test (12 Nov, real apps)**: A2 deleted from the AnythingLLM library rebuilt 100% from
+  LanceDB history; the deleted paperclip thread came back, and A1's text (first 1000 chars) with
+  it, from the answer's saved sources (`kind: chat_source`). Open WebUI: the deleted knowledge
+  base, its 70 deleted chunk copies and the deleted O2 chat came back. Open WebUI writes
+  `start_index` 0 for every chunk it copies into a knowledge base, so `rebuild.py` now sets
+  aside starts that clash within one copy (`start_recorded`), and files a recovered chunk that
+  lost its file id under the document whose chunk has the same text. From the deleted
+  knowledge-base copy alone, O1 rebuilds 70 of 76 chunks (92%) in the right order.
+- **Stress test of the rebuild on the real chunks** (A2, O1 both copies, O1 deleted copy only,
+  O1 file copy only, O2): random 0-50% of chunks removed, input shuffled, 1,800 runs. It found
+  one flaw: a knowledge-base chunk (no position) whose neighbours were lost was put at the end.
+  Now it is placed by its row number counted from a knowledge-base chunk that has a positioned
+  twin (`_place_by_siblings`), and a chunk whose place truly cannot be known is shown after the
+  text below a "place unknown" line instead of being joined into it. After the fix: 0 failures
+  (every paragraph real and in order), and the reported % matched the true % within 1 point.
 
 ## Still untested
 
