@@ -71,6 +71,23 @@ Deletion tests need the data **right after** the delete: SQLite reuses freed pag
 page copies vanish at the next restart, and on a disk image the deleted files are gone after a few
 minutes. Stop the app, copy the data folder, then run the tool on the copy.
 
+## What to test, and what each needs
+
+**No VM is needed for the first three.** The Windows VM, the 60 GB images and Danial's data are only needed
+to repeat his earlier runs, not for these.
+
+| # | Test | Needs | Pass means |
+|---|------|-------|------------|
+| 1 | The 4 selftests above | Python and `pip install -e .` only. They build their own test databases and disk images in a temp folder, no data or apps | each prints `selftest ok` |
+| 2 | Live run on your own machine: `python -m tracellm.cli -o output/live` | one app installed (AnythingLLM Desktop, or Ollama, or Open WebUI in Docker) with a few chats | 4 evidence files hashed, a `report.html` opens, `hashes_after.json` equals `hashes_before.json`, nothing shows as differing |
+| 3 | **Real Ollama install** (task 1 above) | Ollama installed on the host (or the Docker image), a tiny model | the model and its chats appear; a deleted model shows as `deleted_recovered` or the gap is written down |
+| 4 | Open WebUI delete scenarios S1-S4 (optional) | Docker, the v0.13.0 image, an OpenRouter key | compare with the Open WebUI table in `CONTEXT.md`; take the copy straight after each delete |
+| 5 | **Ubuntu ext4 round** (task 2 above) | an Ubuntu VM (VMware or VirtualBox) with AnythingLLM Desktop, and a way to export its disk to a raw image | the run completes; write down what was and was not recovered |
+
+Only test 5 needs a VM, and only if your friend wants the ext4 result. Test 3 on the host and tests 1-2
+need no VM. If something fails, send Danial the command and the full output; do not fix `sqlite_deleted.py`
+alone, because the Open WebUI and AnythingLLM numbers below must be re-checked after any change to it.
+
 ## What needs Danial's data (not in the repo)
 
 - `../projectesting/owui-v0.13.0/{s0..s4}`: Open WebUI states after each action (ground truth is in
