@@ -165,6 +165,30 @@ exported and the control file's clusters are read back.
   Windows takes a while to shut down) and Windows reused the file records differently in each run.
   The control file removes that noise because its clusters are known in advance.
 
+## Proven findings (AnythingLLM Desktop, Ubuntu 26.04.1 on ext4, 24 Nov 2026)
+
+AppImage in a VMware VM, 50 GB image exported with `vmware-vdiskmanager -r <current .vmdk> -t 2`. The VM
+held two workspaces from 4 Nov (chats, `a.pdf`, `b.pdf`) plus two new chats on 24 Nov. The last actions
+were deleting both workspaces (`event_logs`: `workspace_deleted` at 08:15:24 and 08:15:34 UTC), then
+`sudo poweroff` from inside Ubuntu; `vmware.log` shows power-off at 08:16:01 UTC, a gap of **27 seconds**.
+(Danial remembered deleting one workspace; the event log shows two.)
+
+| What | Result |
+|---|---|
+| Deleted workspace rows | both recovered from free space (names, slugs, created times) |
+| Chats | all 10 prompt/reply pairs recovered in full, including the two from 24 Nov (answer text complete) |
+| Documents | both workspace-document links recovered (`a.pdf`, `b.pdf` JSON names) |
+| Document text | 65 chunks recovered by **raw carving** of Lance fragments (two carved files, 57 + 8 chunks) with no file record |
+| Deleted files via the file system | 0, as expected: ext4 clears the block pointers when a file is deleted |
+
+- This confirms the expectation in the notes: on ext4 the file-system route finds nothing, and raw carving
+  plus SQLite free-space recovery do the work.
+- The raw carving found the vector data even though the `.lance` files had no directory entry.
+- Cosmetic bug: the extraction line prints the folder as
+  `/usr/src/linux-headers-.../asm//home/ubuntu/.config/...storage` (a bad path prefix in the label, not in
+  the data). Check `image.py` if time allows.
+- Gap: this is one run with a gap under 30 seconds; a longer gap was not tried on ext4.
+
 ## Corrections to earlier assumptions (do not regress these)
 
 - **No custom Lance format parser is needed for intact fragments.** `lance.dataset()` refuses a
@@ -300,8 +324,7 @@ In order:
 2. **TRIM on versus off** (evaluation): done in the VMware VM on 12 Nov (results below). Still to do:
    check that the guest could use TRIM at all (`Optimize-Volume -DriveLetter C -ReTrim -Verbose`),
    and measure TRIM on a physical SSD, which a VM cannot show.
-3. **Ubuntu ext4 deletion round**: install, live detection and the tool run are done. Still to do: create
-   content, delete a document and a workspace as the last action, shut down, export the disk, run it.
+3. ~~**Ubuntu ext4 deletion round**~~ Done on 24 Nov (results above).
 4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
 5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
 6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov). Still to do: run the

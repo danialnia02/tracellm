@@ -27,8 +27,7 @@ is covered by a free-block header). It passed the checks below; Danial pushes it
 2. **Comparison with Autopsy and LangurTrace** on the same data (for the report's evaluation).
 3. **macOS**: not tested, document as unverified.
 
-**Danial is doing these himself, so they are not for the friend:** the Ubuntu ext4 deletion round, the
-journal-file parsing and the known SQLite gaps. E01 was dropped on 24 Nov (raw images only: `.dd`, `.raw`,
+**Done on 24 Nov: the Ubuntu ext4 deletion round (results in `CONTEXT.md`). Danial is doing these himself, so they are not for the friend:** the journal-file parsing and the known SQLite gaps. E01 was dropped on 24 Nov (raw images only: `.dd`, `.raw`,
 or a fixed `.vhd`; removed from the CLI help, and the `libewf` wheel was deleted).
 
 ## SQLite change `96a893b`: checked
