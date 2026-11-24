@@ -168,7 +168,7 @@ def main():
         description="Forensic recovery of chats and documents from local LLM apps")
     p.add_argument("evidence", nargs="*",
                    help="evidence folder(s): an app data folder, or a parent folder holding "
-                        "several, or one disk image (.dd/.raw/.E01/.vhd). With none, the apps "
+                        "several, or one raw disk image (.dd/.raw, or a fixed .vhd). With none, the apps "
                         "installed on this machine are examined")
     p.add_argument("--live", action="store_true",
                    help="also examine the apps found in this machine's default install "

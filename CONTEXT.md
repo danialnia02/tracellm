@@ -37,7 +37,7 @@ deletion:
    orphaned caches left after workspace deletion. Deleted workspaces, threads and document
    rows are reported too (as `event` / `document` records). A row whose tail was overwritten, or
    whose overflow chain is broken, comes back flagged `partial`.
-3. **Storage-level recovery** — works from a disk image (.dd/.E01) or mounted volume via `pytsk3`,
+3. **Storage-level recovery** — works from a raw disk image (.dd) or mounted volume via `pytsk3`,
    carving unlinked files from unallocated space, and salvaging partly overwritten Lance fragments.
    Image intake is implemented in `tracellm/image.py`: pass an image instead of a folder and it
    finds the app folders inside, extracts them for the normal parsers, and recovers deleted files
@@ -283,8 +283,7 @@ databases; the real apps still need the same test by hand).
    ext4 deletion round (ext4 wipes a deleted file's block pointers, so expect file-system
    recovery to find little and raw carving to matter more). **Not done:** macOS (dropped to last
    priority) and a real Ollama install.
-7. E01 images: `.E01` is in the CLI help but unverified. A `libewf` wheel is tracked in the repo
-   root (cp312 build; the project runs on Python 3.10), so decide whether E01 stays in scope.
+7. E01 images: dropped (not supported, raw images only); the CLI help and the `libewf` wheel are removed.
 8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
 
 ## To do (as of 5 Nov 2026)
@@ -308,8 +307,7 @@ In order:
 6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov). Still to do: run the
    four-file test on the real apps (embed, attach, knowledge base, chat upload, then delete).
 7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
-8. **E01 images**: decide whether E01 stays in scope. If not, remove it from the CLI help and the tracked
-   `libewf` wheel; if yes, test it.
+8. ~~**E01 images**~~ Dropped on 24 Nov: raw images only; removed from the CLI help, and the `libewf` wheel was deleted.
 9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
    check whether AnythingLLM ever prunes old Lance versions, draft the LanceDB report section.
 10. **macOS**: last priority, documented as unverified.

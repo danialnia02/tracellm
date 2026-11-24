@@ -41,7 +41,7 @@ Then open http://localhost:3001. The app's data appears in the `anythingllm` fol
 | Delete the files on disk | Docker/FAT16 disk images: files carved back byte-identical. **NTFS VM: not recoverable**, Windows reused the file records and clusters within minutes |
 
 Every recovered record is marked `live`, `hidden` or `deleted_recovered`.
-Not yet verified: Open WebUI, Ollama on a real install, Linux and macOS, E01 images.
+Not yet verified: Ollama on a real install, Linux and macOS. E01 images are not supported (raw images only).
 
 ## Who owns what
 
