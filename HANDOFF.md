@@ -19,7 +19,7 @@ is covered by a free-block header). It passed the checks below; Danial pushes it
 | TRIM on versus off | done, no difference in the VMware VM (CONTEXT.md, "TRIM on versus off") |
 | Team work on `main` | Yue Heng: HTML report, Documents tab, read-only SQLite, row verification. Emily: document rebuilder |
 
-## Not done (decide before the deadline; anything not done goes in the report as a limitation)
+## Not done (items 2 and 4 are both the disk-image layer, 6 and 7 both SQLite recovery; decide before the deadline; anything not done goes in the report as a limitation)
 
 1. **Real Ollama install.** `parsers/ollama.py` was only tested on made-up files. The `ollama/ollama` Docker
    image is already pulled on Danial's machine (or `ollama.com` on any PC). Pull a tiny model (e.g.
@@ -78,8 +78,9 @@ to repeat his earlier runs, not for these.
 
 | # | Test | Needs | Pass means |
 |---|------|-------|------------|
-| 1 | The 4 selftests above | Python and `pip install -e .` only. They build their own test databases and disk images in a temp folder, no data or apps | each prints `selftest ok` |
+| 1 | The 4 `--selftest` commands above (automatic checks on fake data; they do not test any real deletion, that is 2b) | Python and `pip install -e .` only. They build their own test databases and disk images in a temp folder, no data or apps | each prints `selftest ok` |
 | 2 | Live run on your own machine: `python -m tracellm.cli -o output/live` | one app installed (AnythingLLM Desktop, or Ollama, or Open WebUI in Docker) with a few chats | 4 evidence files hashed, a `report.html` opens, `hashes_after.json` equals `hashes_before.json`, nothing shows as differing |
+| 2b | **AnythingLLM delete scenarios** (the ones Danial ran): upload a document, chat, then one at a time: remove the document from the workspace, `/reset` a chat, delete a thread, delete the workspace. After each, stop the app, copy the `storage` folder, run the tool on the copy | AnythingLLM Desktop (or the Docker image), any free LLM provider; no VM | compare with the AnythingLLM table in `CONTEXT.md`: removed document comes back with full chunk text from the older Lance version, reset chats are `hidden`, deleted threads and workspaces come back from SQLite free space (some `partial`). Deleted *files on the disk itself* are not covered: that needs a disk image |
 | 3 | **Real Ollama install** (task 1 above) | Ollama installed on the host (or the Docker image), a tiny model | the model and its chats appear; a deleted model shows as `deleted_recovered` or the gap is written down |
 | 4 | Open WebUI delete scenarios S1-S4 (optional) | Docker, the v0.13.0 image, an OpenRouter key | compare with the Open WebUI table in `CONTEXT.md`; take the copy straight after each delete |
 | 5 | **Ubuntu ext4 round** (task 2 above) | an Ubuntu VM (VMware or VirtualBox) with AnythingLLM Desktop, and a way to export its disk to a raw image | the run completes; write down what was and was not recovered |
