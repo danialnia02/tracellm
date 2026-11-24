@@ -277,16 +277,26 @@ def _cell_starts(db, o, counts, usable, end):
         return False
 
 
-def _overwritten_from(db, p, size, counts, usable, end):
+def _overwritten_from(db, p, size, counts, usable, end, headless=None):
     """Offset inside the cell at [p, p+size) where a later row begins, or None.
 
     A deleted row's space is reused piecemeal: a newer row can start anywhere inside it, even on
     its last byte, and what it overwrote still decodes (a number just comes out different).
     The newer row gives itself away because its own start is intact, so a cell that starts
-    inside this one means every byte from there on is no longer this row's."""
+    inside this one means every byte from there on is no longer this row's. If that newer row was
+    deleted too, a 4-byte free-block header covers its start: `headless` = (ncols, alias_at,
+    page_size) then lets a headless read of the bytes after such a header count as a start."""
     for o in range(p + 1, p + size):
         if _cell_starts(db, o, counts, usable, end):
             return o
+        if headless:
+            nxt, size_field = int.from_bytes(db[o:o + 2], "big"), int.from_bytes(db[o + 2:o + 4], "big")
+            # a real free-block header: the next block is 0 or starts after this one ends, and its size is
+            # exactly the length of the cell behind it
+            if size_field >= 8 and (nxt == 0 or o % headless[2] + size_field <= nxt < headless[2]):
+                got = parse_headless(db, o + 4, headless[0], headless[1], headless[2], usable, end)
+                if got and not got[2] and got[1] + 4 == size_field:
+                    return o
     return None
 
 
@@ -509,7 +519,8 @@ def recover(db_path, tables=None, min_payload=MIN_PAYLOAD):
                         continue
                 values, size = hit[1], hit[2]
                 if not partial and not cut:
-                    over = _overwritten_from(pool, p, size, counts, usable, end)
+                    over = _overwritten_from(pool, p, size, counts, usable, end,
+                                             (len(cols), alias_at, page_size))
                     if over is not None:
                         # read again, trusting only the bytes before the later row
                         if rowid is not None:
