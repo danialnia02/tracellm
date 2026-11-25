@@ -1,97 +1,42 @@
-# Handoff: code status as of 24 Nov 2026
+# Handoff: project status as of 24 Nov 2026
 
-Deadline is **Sun 29 Nov 2026**. Code freeze was planned for 20 Nov, so only fixes and the checks below
-remain. `CONTEXT.md` has the full findings; this file only says what is done, what is not, and how to
-test it.
+Deadline is **Sun 29 Nov 2026**. The code is frozen apart from fixes.
 
-## Branch state
-
-`main` has one local commit that is **not pushed yet**: `96a893b` (SQLite recovery: a later row whose start
-is covered by a free-block header). It passed the checks below; Danial pushes it.
+| File | What it is for |
+|---|---|
+| `TEST.md` | how to test, and what to expect (start here if you are testing) |
+| `HANDOFF.md` | this file: what is done, what is left, who does it |
+| `CONTEXT.md` | the reference: findings with numbers, design facts, versions, what is not recoverable. It is the evidence for the report |
+| `README.md` | what the tool is and how to run it |
 
 ## Done and tested
 
 | Area | State |
 |---|---|
-| AnythingLLM (Docker and Windows desktop, NTFS VM) | chats, hidden chats, deleted documents/threads/workspaces, Lance version diff, orphaned caches |
-| Open WebUI v0.13.0 (Docker) | scenarios S1-S4: delete chat, archive chat, remove file from a knowledge base, delete a knowledge base (WAL history + ChromaDB) |
+| AnythingLLM (Docker, Windows desktop on NTFS, Ubuntu desktop on ext4) | chats, hidden chats, deleted documents, threads and workspaces, Lance version diff, orphaned caches |
+| Open WebUI v0.13.0 (Docker) | delete chat, archive chat, remove file from a knowledge base, delete a knowledge base (WAL history + ChromaDB) |
 | Disk images | NTFS file-table (MFT) recovery of deleted files, raw Lance carving, partition and folder extraction |
-| TRIM on versus off | done, no difference in the VMware VM (CONTEXT.md, "TRIM on versus off") |
-| Team work on `main` | Yue Heng: HTML report, Documents tab, read-only SQLite, row verification. Emily: document rebuilder |
+| TRIM on versus off | done: no difference in the VMware VM |
+| SQLite recovery | rows rebuilt from free space and old page versions; a later row that overwrote a deleted one is detected (`96a893b`) |
+| Team work | Yue Heng: HTML report, Documents tab, read-only SQLite, row verification. Emily: document rebuilder |
+| E01 images | dropped: raw images only |
 
-## Left for the friend (anything not done goes in the report as a limitation)
+## Left (anything not done goes in the report as a limitation)
 
-1. **Real Ollama install.** `parsers/ollama.py` was only tested on made-up files. The `ollama/ollama` Docker
-   image is already pulled on Danial's machine (or `ollama.com` on any PC). Pull a tiny model (e.g.
-   `qwen2.5:0.5b`), chat, delete a model, then run `python -m tracellm.cli <ollama folder> -o output/ollama`.
-2. **Comparison with Autopsy and LangurTrace** on the same data (for the report's evaluation).
-3. **macOS**: not tested, document as unverified.
+1. **Real Ollama install** (friend): see the Ollama section of `TEST.md`.
+2. **Comparison with Autopsy and LangurTrace** on the same data, or by documented features (report).
+3. **Yue Heng**: re-run the delete scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image, draft the LanceDB report section.
+4. **Naqib**: review the Open WebUI parser changes (`parsers/openwebui.py`).
+5. **Danial, optional**: parse deleted `anythingllm.db-journal` files; fix the path label for ext4 images in `image.py`.
+6. **macOS**: not tested, documented as unverified.
+7. **Deliverables**: user manual, 6-10 page IEEE report (Google Doc, "DF Final 2 Report" tab), 5-10 minute subtitled video.
 
-**Done on 24 Nov: the Ubuntu ext4 deletion round (results in `CONTEXT.md`). Danial is doing these himself, so they are not for the friend:** the journal-file parsing and the known SQLite gaps. E01 was dropped on 24 Nov (raw images only: `.dd`, `.raw`,
-or a fixed `.vhd`; removed from the CLI help, and the `libewf` wheel was deleted).
+## Data that is not in the repo (Danial's machine)
 
-## SQLite change `96a893b`: checked
-
-Compared with and without the change on the same data, same counting:
-
-- Selftest passes on SQLite 3.40.1 and 3.45.3 (before the change it failed on 3.40.1, seed 957, WAL on).
-- Open WebUI s3: 12 chunks + 2 documents, same as before. s4: 151 chunks + 2 documents (152 before; the
-  dropped one was a damaged copy of a chunk that is still reported live).
-- AnythingLLM Windows VM data (`../projectesting/ntfs-out-3/extracted/anythingllm`): identical before and
-  after. Deleted records: 1 chat (partial), 1 prompt (partial), 216 document chunks, 4 documents, 1 event.
-
-Repeat this if `sqlite_deleted.py` changes again (`parse()` in `tracellm/parsers/anythingllm.py` and
-`openwebui.py` on those folders). Counting only `chat` rows in the saved `timeline.csv` gives other
-numbers, so compare like with like.
-
-## How to test on your own machine
-
-Set up (Python 3.10 is the project's version; 3.12 also works):
-
-```bash
-pip install -e .
-python -m tracellm.recovery.sqlite_deleted --selftest
-python -m tracellm.recovery.rebuild --selftest
-python -m tracellm.carve --selftest
-python -m tracellm.image --selftest
-```
-
-All four must print `selftest ok`. The SQLite one writes databases and checks that every recovered row
-is exactly a written row, so it also depends on the SQLite version; it passes on 3.40.1 and 3.45.3.
-
-Live data check (no evidence files needed): install AnythingLLM Desktop or run Open WebUI in Docker, chat,
-then `python -m tracellm.cli -o output/live`; detection finds the default install folders.
-
-Deletion tests need the data **right after** the delete: SQLite reuses freed pages, Open WebUI's old
-page copies vanish at the next restart, and on a disk image the deleted files are gone after a few
-minutes. Stop the app, copy the data folder, then run the tool on the copy.
-
-## What to test, and what each needs
-
-**No VM is needed for the first three.** The Windows VM, the 60 GB images and Danial's data are only needed
-to repeat his earlier runs, not for these.
-
-| # | Test | Needs | Pass means |
-|---|------|-------|------------|
-| 1 | The 4 `--selftest` commands above (automatic checks on fake data; they do not test any real deletion, that is 2b) | Python and `pip install -e .` only. They build their own test databases and disk images in a temp folder, no data or apps | each prints `selftest ok` |
-| 2 | Live run on your own machine: `python -m tracellm.cli -o output/live` | one app installed (AnythingLLM Desktop, or Ollama, or Open WebUI in Docker) with a few chats | 4 evidence files hashed, a `report.html` opens, `hashes_after.json` equals `hashes_before.json`, nothing shows as differing |
-| 2b | **AnythingLLM delete scenarios** (the ones Danial ran): upload a document, chat, then one at a time: remove the document from the workspace, `/reset` a chat, delete a thread, delete the workspace. After each, stop the app, copy the `storage` folder, run the tool on the copy | AnythingLLM Desktop (or the Docker image), any free LLM provider; no VM | compare with the AnythingLLM table in `CONTEXT.md`: removed document comes back with full chunk text from the older Lance version, reset chats are `hidden`, deleted threads and workspaces come back from SQLite free space (some `partial`). Deleted *files on the disk itself* are not covered: that needs a disk image |
-| 3 | **Real Ollama install** (task 1 above) | Ollama installed on the host (or the Docker image), a tiny model | the model and its chats appear; a deleted model shows as `deleted_recovered` or the gap is written down |
-| 4 | Open WebUI delete scenarios S1-S4 (optional) | Docker, the v0.13.0 image, an OpenRouter key | compare with the Open WebUI table in `CONTEXT.md`; take the copy straight after each delete |
-
-None of these tests needs a VM. If something fails, send Danial the command and the full output; do not fix `sqlite_deleted.py`
-alone, because the Open WebUI and AnythingLLM numbers below must be re-checked after any change to it.
-
-## What needs Danial's data (not in the repo)
-
-- `../projectesting/owui-v0.13.0/{s0..s4}`: Open WebUI states after each action (ground truth is in
-  `CONTEXT.md`). The Docker image is `ghcr.io/open-webui/open-webui:v0.13.0`.
-- `../projectesting/ntfs-out-2`, `ntfs-out-3`: folders extracted from the Windows 10 VM, plus
-  `snapshots/` and the VMware VM itself. The 60 GB TRIM images were deleted; the notes in `CONTEXT.md` say how to
-  regenerate them (`vmware-vdiskmanager -r <current .vmdk> -t 2`).
-- Regression numbers from before the SQLite change: Open WebUI s3 = 12 chunks + 2 documents; s4 = 151
-  chunks + 2 documents (152 before the change; the dropped one was a damaged copy of a chunk that is
-  still reported live).
+- `../projectesting/owui-v0.13.0/{s0..s4}`: Open WebUI states after each action.
+- `../projectesting/ntfs-out-2`, `ntfs-out-3`: folders extracted from the Windows 10 VM; the VMware VMs and snapshots.
+- The disk images were deleted to save space; `CONTEXT.md` says how to export them again
+  (`vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image).
 
 ## Rules
 
