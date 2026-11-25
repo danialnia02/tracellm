@@ -317,18 +317,18 @@ goes to the report, manual and video.
 
 In order:
 
-1. **Open WebUI**: first pass done on 5 Nov 2026 (Docker v0.13.0, four scenarios, results below; the
-   parser now reads the WAL history and ChromaDB). Still to do: more scenarios (delete a chat that
-   has an attached file, delete the uploaded file itself, the Open WebUI Desktop app), and review with
-   Naqib, who owns the parser.
+1. **Open WebUI**: done on real Docker v0.13.0 (5 Nov, then 12-13 Nov: knowledge base kept and
+   deleted, chat upload, chat with a file deleted, uploaded file deleted). Still to do: review with
+   Naqib, who owns the parser. The Open WebUI Desktop app is out of scope.
 2. **TRIM on versus off** (evaluation): done in the VMware VM on 12 Nov (results below). Still to do:
    check that the guest could use TRIM at all (`Optimize-Volume -DriveLetter C -ReTrim -Verbose`),
    and measure TRIM on a physical SSD, which a VM cannot show.
 3. ~~**Ubuntu ext4 deletion round**~~ Done on 24 Nov (results above).
 4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
-5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
-6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov). Still to do: run the
-   four-file test on the real apps (embed, attach, knowledge base, chat upload, then delete).
+5. ~~**Real Ollama install**~~ Done (12-13 Nov): Ollama 0.40.16 with qwen2.5:0.5b; terminal history,
+   model, server log and a desktop-app chat kept and one deleted, all in the report.
+6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov), and the
+   real-app test is done (12-13 Nov, files A1-A5 and O1-O3, every document rebuilt 100%).
 7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
 8. ~~**E01 images**~~ Dropped on 24 Nov: raw images only; removed from the CLI help, and the `libewf` wheel was deleted.
 9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
@@ -510,3 +510,14 @@ independent of that).
   (`_selftest_overwrite`): every recovered row is exactly a written row, or partial with only
   values from one written row. Rule for the whole tool: show what the evidence proves, mark
   what is damaged, drop what cannot be told apart.
+- **Test plan run, Open WebUI C5 (25 Nov): two fixes in `rebuild.py`.** (1) Two deleted chunks came
+  back with no file name or id and no surviving twin, so they showed as "Untitled_Document". Chunk
+  rows are numbered in the order they are stored and one file's chunks are stored together, so a
+  nameless chunk whose row number lies inside exactly one document's run of rows, with no other
+  document's rows in that run, is now filed under it (`_by_row_number`). (2) A file in a knowledge
+  base is stored twice (rows 1..n, then n+1..2n). Ordering by row number put a chunk that survived
+  only in the second copy after the end of the first copy. The gap between the copies is now read
+  from chunks that survived in both, and each chunk is ordered by its row within its own copy
+  (`_stored_order`). C5 result after the fixes: TC5 rebuilt from 57 deleted chunks, 93.6%, every
+  paragraph real and in order, ending with its last line; the 8 missing sections were overwritten.
+  Stress test on the B2, B5 and C5 copies (random 0-50% loss, shuffled): 1,920 runs, 0 failures.
