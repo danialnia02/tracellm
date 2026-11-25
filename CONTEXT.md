@@ -167,7 +167,7 @@ AppImage in a VMware VM, 50 GB image exported with `vmware-vdiskmanager -r <curr
 held two workspaces from 4 Nov (chats, `a.pdf`, `b.pdf`) plus two new chats on 24 Nov. The last actions
 were deleting both workspaces (`event_logs`: `workspace_deleted` at 08:15:24 and 08:15:34 UTC), then
 `sudo poweroff` from inside Ubuntu; `vmware.log` shows power-off at 08:16:01 UTC, a gap of **27 seconds**.
-(Danial remembered deleting one workspace; the event log shows two.)
+(The tester remembered deleting one workspace; the event log shows two.)
 
 | What | Result |
 |---|---|
@@ -202,7 +202,7 @@ were deleting both workspaces (`event_logs`: `workspace_deleted` at 08:15:24 and
 
 ## Implementation notes (rebuild, documents, Ollama, evidence safety)
 
-Verified on Yue Heng's real AnythingLLM Desktop, Open WebUI v0.13.0 (Docker) and Ollama 0.40.16
+Verified on a teammate's real AnythingLLM Desktop, Open WebUI v0.13.0 (Docker) and Ollama 0.40.16
 data, and on **simulated** many-chunk evidence (rows written by a script into copies of the real
 databases; the real apps still need the same test by hand).
 
@@ -244,7 +244,7 @@ databases; the real apps still need the same test by hand).
   them into one free block, so the 4-byte header no longer states the single cell's size and the
   old exact-size test dropped the cell. A cell is now also read when the rest of the block is a
   freed cell (its stale header accounts for the bytes left over, or a whole cell starts there).
-  On Yue Heng's real AnythingLLM database this brought back a sixth deleted chat
+  On a teammate's real AnythingLLM database this brought back a sixth deleted chat
   ("summarize the document", 23 Sep 08:35:03 UTC, thread 2) with no false rows added.
 - **Silently damaged chunks**: a deleted chunk row can come back with its start intact and its
   tail overwritten by another row's text, not marked partial. `rebuild.py` reports every join
@@ -300,8 +300,8 @@ Final deliverables are due **Sun 29 Nov 2026**. The code is frozen apart from fi
 
 1. **Real Ollama install**: pull a tiny model, chat, delete, run the tool (friend).
 2. **Comparison with Autopsy and LangurTrace**, or a comparison by documented features (report).
-3. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, draft the LanceDB report section.
-4. **Naqib**: review the Open WebUI parser changes (`parsers/openwebui.py`).
+3. **AnythingLLM owner**: re-run the delete scenarios on the pinned v1.16.1 image, draft the LanceDB report section.
+4. **Open WebUI owner**: review the Open WebUI parser changes (`parsers/openwebui.py`).
 5. **Optional**: parse the deleted `anythingllm.db-journal` files; fix the path label in `image.py`
    (see Known gaps).
 6. **Deliverables**: user manual (start from the README "How to run"), 6-10 page IEEE report (at least 10
@@ -321,13 +321,13 @@ Final deliverables are due **Sun 29 Nov 2026**. The code is frozen apart from fi
 ```
 tracellm/
   record.py              the shared contract — every parser returns list[Record]
-  cli.py                 entry point                        (Danial)
-  image.py, carve.py     disk-image intake + raw Lance carving (Danial)
-  parsers/ollama.py                                         (Danial)
-  parsers/anythingllm.py chats, documents, Lance versions   (Yue Heng; Lance diff + deleted rows by Danial)
-  parsers/openwebui.py                                      (Naqib)
-  recovery/sqlite_deleted.py                                (Emily's area; done by Danial)
-  recovery/rebuild.py                                       (Emily)
+  cli.py                 entry point
+  image.py, carve.py     disk-image intake + raw Lance carving
+  parsers/ollama.py
+  parsers/anythingllm.py chats, documents, Lance versions
+  parsers/openwebui.py
+  recovery/sqlite_deleted.py
+  recovery/rebuild.py
   sqlite_ro.py                                              opens evidence databases without touching them
 experiments/             proofs of concept + results README — NOT the tool, rewrite properly
 ```
@@ -369,10 +369,10 @@ Deps: `pylance`, `pytsk3` (both install cleanly on Windows via pip).
 
 | Person | Owns |
 |---|---|
-| Danial (lead) | app detection across OS, hashing/chain of custody, Ollama parser, HTML+CSV report, integration |
-| Yue Heng | AnythingLLM: chats, documents, LanceDB version recovery |
-| Naqib | Open WebUI: chats, uploaded files, live ChromaDB chunks |
-| Emily | deleted SQLite rows (shared by both apps), rebuilding documents from chunks |
+| Lead | app detection across OS, hashing/chain of custody, Ollama parser, HTML+CSV report, integration |
+| AnythingLLM owner | AnythingLLM: chats, documents, LanceDB version recovery |
+| Open WebUI owner | Open WebUI: chats, uploaded files, live ChromaDB chunks |
+| SQLite and rebuild owner | deleted SQLite rows (shared by both apps), rebuilding documents from chunks |
 
 ## Test environment
 

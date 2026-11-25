@@ -1,4 +1,4 @@
-"""Ollama: CLI prompts, desktop-app chats, installed models and the server log. Owner: Danial.
+"""Ollama: CLI prompts, desktop-app chats, installed models and the server log.
 
 Ollama keeps its data in two folders, and this parser reads whichever one it is given:
 

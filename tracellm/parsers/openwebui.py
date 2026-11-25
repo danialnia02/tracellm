@@ -1,4 +1,4 @@
-"""Open WebUI chats, files, knowledge bases and ChromaDB chunks. Owner: Naqib.
+"""Open WebUI chats, files, knowledge bases and ChromaDB chunks.
 
 Where Open WebUI keeps things (all under its data folder):
     webui.db                  chats, messages, the file list (with each file's extracted text),

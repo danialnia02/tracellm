@@ -1,4 +1,4 @@
-"""Disk-image intake: pull app data folders out of a raw .dd image. Owner: Danial.
+"""Disk-image intake: pull app data folders out of a raw .dd image.
 
 Two things come out of an image that a plain folder copy cannot give you:
   1. the app folders as they were on the suspect machine, including files the user deleted

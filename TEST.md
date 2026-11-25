@@ -1,7 +1,7 @@
 # How to test TraceLLM, and what to expect
 
 For anyone testing on their own machine. No VM is needed for any test on this page. If a test fails,
-send Danial the command and the full output. Do not change `tracellm/recovery/sqlite_deleted.py` on its
+send the lead the command and the full output. Do not change `tracellm/recovery/sqlite_deleted.py` on its
 own: any change to it must be re-checked against the regression numbers at the bottom.
 
 ## 0. Set up
@@ -90,7 +90,7 @@ what is missing; it is a result either way.
 
 ## 5. Regression numbers (run these after any change to `sqlite_deleted.py`)
 
-These need Danial's data, which is not in the repo. They are here so a change can be checked.
+These need the lead's data, which is not in the repo. They are here so a change can be checked.
 
 | Data | Result |
 |---|---|

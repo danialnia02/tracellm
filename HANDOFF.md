@@ -18,20 +18,20 @@ Deadline is **Sun 29 Nov 2026**. The code is frozen apart from fixes.
 | Disk images | NTFS file-table (MFT) recovery of deleted files, raw Lance carving, partition and folder extraction |
 | TRIM on versus off | done: no difference in the VMware VM |
 | SQLite recovery | rows rebuilt from free space and old page versions; a later row that overwrote a deleted one is detected (`96a893b`) |
-| Team work | Yue Heng: HTML report, Documents tab, read-only SQLite, row verification. Emily: document rebuilder |
+| Team work | AnythingLLM owner: HTML report, Documents tab, read-only SQLite, row verification. Rebuild owner: document rebuilder |
 | E01 images | dropped: raw images only |
 
 ## Left (anything not done goes in the report as a limitation)
 
 1. **Real Ollama install** (friend): see the Ollama section of `TEST.md`.
 2. **Comparison with Autopsy and LangurTrace** on the same data, or by documented features (report).
-3. **Yue Heng**: re-run the delete scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image, draft the LanceDB report section.
-4. **Naqib**: review the Open WebUI parser changes (`parsers/openwebui.py`).
-5. **Danial, optional**: parse deleted `anythingllm.db-journal` files; fix the path label for ext4 images in `image.py`.
+3. **AnythingLLM owner**: re-run the delete scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image, draft the LanceDB report section.
+4. **Open WebUI owner**: review the Open WebUI parser changes (`parsers/openwebui.py`).
+5. **Lead, optional**: parse deleted `anythingllm.db-journal` files; fix the path label for ext4 images in `image.py`.
 6. **macOS**: not tested, documented as unverified.
 7. **Deliverables**: user manual, 6-10 page IEEE report (Google Doc, "DF Final 2 Report" tab), 5-10 minute subtitled video.
 
-## Data that is not in the repo (Danial's machine)
+## Data that is not in the repo (the lead's machine)
 
 - `../projectesting/owui-v0.13.0/{s0..s4}`: Open WebUI states after each action.
 - `../projectesting/ntfs-out-2`, `ntfs-out-3`: folders extracted from the Windows 10 VM; the VMware VMs and snapshots.

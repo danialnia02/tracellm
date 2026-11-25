@@ -1,4 +1,4 @@
-"""Raw carving of LanceDB fragments from a disk image. Owner: Danial.
+"""Raw carving of LanceDB fragments from a disk image.
 
 File-system recovery (image.py) only finds files that still have a directory record. This
 pass ignores the file system: every Lance data file ends in a 40-byte footer that states
