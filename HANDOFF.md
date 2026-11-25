@@ -2,24 +2,24 @@
 
 Deadline is **Sun 29 Nov 2026**. The code is frozen apart from fixes.
 
-| File | What it is for |
-|---|---|
-| `TEST.md` | how to test, and what to expect (start here if you are testing) |
-| `HANDOFF.md` | this file: what is done, what is left, who does it |
+| File         | What it is for                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `TEST.md`    | how to test, and what to expect (start here if you are testing)                                                          |
+| `HANDOFF.md` | this file: what is done, what is left, who does it                                                                       |
 | `CONTEXT.md` | the reference: findings with numbers, design facts, versions, what is not recoverable. It is the evidence for the report |
-| `README.md` | what the tool is and how to run it |
+| `README.md`  | what the tool is and how to run it                                                                                       |
 
 ## Done and tested
 
-| Area | State |
-|---|---|
-| AnythingLLM (Docker, Windows desktop on NTFS, Ubuntu desktop on ext4) | chats, hidden chats, deleted documents, threads and workspaces, Lance version diff, orphaned caches |
-| Open WebUI v0.13.0 (Docker) | delete chat, archive chat, remove file from a knowledge base, delete a knowledge base (WAL history + ChromaDB) |
-| Disk images | NTFS file-table (MFT) recovery of deleted files, raw Lance carving, partition and folder extraction |
-| TRIM on versus off | done: no difference in the VMware VM |
-| SQLite recovery | rows rebuilt from free space and old page versions; a later row that overwrote a deleted one is detected (`96a893b`) |
-| Team work | AnythingLLM owner: HTML report, Documents tab, read-only SQLite, row verification. Rebuild owner: document rebuilder |
-| E01 images | dropped: raw images only |
+| Area                                                                  | State                                                                                                                |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| AnythingLLM (Docker, Windows desktop on NTFS, Ubuntu desktop on ext4) | chats, hidden chats, deleted documents, threads and workspaces, Lance version diff, orphaned caches                  |
+| Open WebUI v0.13.0 (Docker)                                           | delete chat, archive chat, remove file from a knowledge base, delete a knowledge base (WAL history + ChromaDB)       |
+| Disk images                                                           | NTFS file-table (MFT) recovery of deleted files, raw Lance carving, partition and folder extraction                  |
+| TRIM on versus off                                                    | done: no difference in the VMware VM                                                                                 |
+| SQLite recovery                                                       | rows rebuilt from free space and old page versions; a later row that overwrote a deleted one is detected (`96a893b`) |
+| Team work                                                             | AnythingLLM owner: HTML report, Documents tab, read-only SQLite, row verification. Rebuild owner: document rebuilder |
+| E01 images                                                            | dropped: raw images only                                                                                             |
 
 ## Left (anything not done goes in the report as a limitation)
 
