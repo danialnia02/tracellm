@@ -1,7 +1,7 @@
 # TraceLLM — project context
 
 Handoff notes so anyone (human or AI) can pick this up without re-deriving the work.
-Last updated 3 Nov 2026.
+Last updated 24 Nov 2026.
 
 ## The assignment
 
@@ -129,7 +129,7 @@ one action). Open WebUI runs SQLite in **WAL mode**, so `webui.db-wal` and older
 | Delete a chat | the chat title, the user's prompt in full and the model reply as `partial`, from older copies of the database pages (122 hits for the text in `s1`) |
 | Archive a chat | nothing is deleted; the chat and its messages are reported `hidden` |
 | Remove a file from a knowledge base | this deletes the whole file: the `file` row, the PDF in `uploads/` and its ChromaDB collection go. Recovered: the `file` row, the link row and 12 of 16 chunks of text, named from the file id |
-| Delete a knowledge base | the knowledge base row with its name, and 149 of 158 chunks (146 named `k2.pdf`, which itself stays). The link row to the file is left behind as an orphan |
+| Delete a knowledge base | the knowledge base row with its name, and about 150 chunks (151 with the current code; the file `k2.pdf` itself stays). The link row to the file is left behind as an orphan |
 
 - **Fragile**: after the next restart the WAL is merged into the main file and the old page copies are
   overwritten. The deleted chat's text went from 122 hits in `s1` to 0 in `s2`. Capture the data
@@ -160,10 +160,6 @@ exported and the control file's clusters are read back.
   an examiner. It does not show what a physical SSD does: the earlier test on the NVMe drive of the
   development machine (TRIM on) erased freed blocks within seconds. Report both, and do not
   generalise this result to physical SSDs.
-- An earlier attempt compared the arms by deleting the documents only. It was void: the arms had
-  different real gaps (about 3 minutes against 50 seconds, not the 10 seconds timed by hand, because
-  Windows takes a while to shut down) and Windows reused the file records differently in each run.
-  The control file removes that noise because its clusters are known in advance.
 
 ## Proven findings (AnythingLLM Desktop, Ubuntu 26.04.1 on ext4, 24 Nov 2026)
 
@@ -189,26 +185,22 @@ were deleting both workspaces (`event_logs`: `workspace_deleted` at 08:15:24 and
   the data). Check `image.py` if time allows.
 - Gap: this is one run with a gap under 30 seconds; a longer gap was not tried on ext4.
 
-## Corrections to earlier assumptions (do not regress these)
+## Design facts
 
 - **No custom Lance format parser is needed for intact fragments.** `lance.dataset()` refuses a
   carved fragment with no manifest, but `lance.file.LanceFileReader` reads it fine (all rows, all
-  columns, text + vectors). The genuinely hard parts are *carving boundaries* out of unallocated
-  space (Lance files end with the ASCII marker `LANC`) and *salvaging damaged fragments* —
-  truncating a fragment to 90% makes the reader reject the whole file.
-- **AnythingLLM has no WAL.** `journal_mode = delete`, so WAL parsing only applies to Open WebUI /
-  ChromaDB. Check their journal mode before scoping that work.
-- **AnythingLLM GitHub issues #6212 / #6301 do not support the pitch.** #6212 is about failed
-  deletes against remote vector DBs; #6301 leaked `document_vectors` *SQLite* rows only, is fixed
-  (PR #6323), and never concerned text. The real argument is LanceDB's by-design version retention.
-- **"Autopsy-compatible CSV" is wrong** — Autopsy cannot import a CSV as artifacts. Say "CSV
-  timeline", or build an Autopsy ingest module as a stretch goal.
+  columns, text + vectors). The hard parts are *carving boundaries* out of unallocated space (Lance
+  files end with the ASCII marker `LANC`) and *salvaging damaged fragments*: truncating a fragment
+  to 90% makes the reader reject the whole file.
+- **AnythingLLM has no WAL** (`journal_mode = delete`); WAL history only applies to Open WebUI,
+  ChromaDB and Ollama's app database.
 - **Prior art to cite and differentiate from**: LangurTrace (chat apps, live rows only, KAPE
   layout), Ghost Vectors arXiv 2606.18497 (deleted embeddings persist, but index-layer attack
   study, no tool, no apps), bring2lite / FQLite / SQLite Dissect (generic rows, no app semantics,
   cannot read LanceDB).
+- The CSV is a "CSV timeline"; Autopsy cannot import it as artifacts.
 
-## Changes of 12 Nov 2026 (rebuild, documents, Ollama, evidence safety)
+## Implementation notes (rebuild, documents, Ollama, evidence safety)
 
 Verified on Yue Heng's real AnythingLLM Desktop, Open WebUI v0.13.0 (Docker) and Ollama 0.40.16
 data, and on **simulated** many-chunk evidence (rows written by a script into copies of the real
@@ -261,94 +253,68 @@ databases; the real apps still need the same test by hand).
 - **Short overlaps** are trimmed only when they are whole lines (as AnythingLLM's splitter makes
   them), so a word that repeats across a join by chance is not cut.
 - `python -m tracellm.selftest` runs all eight self-checks; `parsers/openwebui.py` has one now.
-- **Delete test (12 Nov, real apps)**: A2 deleted from the AnythingLLM library rebuilt 100% from
-  LanceDB history; the deleted paperclip thread came back, and A1's text (first 1000 chars) with
-  it, from the answer's saved sources (`kind: chat_source`). Open WebUI: the deleted knowledge
-  base, its 70 deleted chunk copies and the deleted O2 chat came back. Open WebUI writes
-  `start_index` 0 for every chunk it copies into a knowledge base, so `rebuild.py` now sets
-  aside starts that clash within one copy (`start_recorded`), and files a recovered chunk that
-  lost its file id under the document whose chunk has the same text. From the deleted
-  knowledge-base copy alone, O1 rebuilds 70 of 76 chunks (92%) in the right order.
-- **Stress test of the rebuild on the real chunks** (A2, O1 both copies, O1 deleted copy only,
-  O1 file copy only, O2): random 0-50% of chunks removed, input shuffled, 1,800 runs. It found
-  one flaw: a knowledge-base chunk (no position) whose neighbours were lost was put at the end.
-  Now it is placed by its row number counted from a knowledge-base chunk that has a positioned
-  twin (`_place_by_siblings`), and a chunk whose place truly cannot be known is shown after the
-  text below a "place unknown" line instead of being joined into it. After the fix: 0 failures
-  (every paragraph real and in order), and the reported % matched the true % within 1 point.
-- **Final test (12-13 Nov, real apps, one report)**: A3 live (100% vs original), A4 removed
-  from the workspace only (library live, 31 deleted chunks rebuilt 100% word for word), A2
-  rebuilt 100% with no original, A1 from the deleted chat, O3 live in knowledge base
-  fleet-records, O1 file deleted (its chunks were still live in Chroma: Open WebUI does not
-  remove a deleted file's vectors), Ollama app chat deleted and recovered with its reply,
-  79 files unchanged. Adding O3 and a new chat overwrote the space of the deleted Door Code chat,
-  the warehouse-notes row and the 70 deleted knowledge-base chunk copies (checked in the raw
-  bytes: they are gone). A deleted knowledge base is now also reported from the copy of its
-  name and description a chat kept when it used it; a recovered chunk with only its file name
-  joins the one document of that name; a recovered piece lying inside a fuller chunk counts as
-  a copy of it.
+- **Limit seen in the final test (12-13 Nov, real apps):** adding a new knowledge base file and a new chat
+  overwrote the space of a deleted chat, a deleted row and 70 deleted knowledge-base chunk copies. The
+  raw bytes confirmed they were gone, so recovery fails once the space is reused.
+- **Open WebUI does not remove a deleted file's vectors** from ChromaDB: after the file is deleted its
+  chunks are still live there.
+- **Proof that reused space is not shown as the old row.** A newer row can start anywhere inside a
+  deleted row's bytes, and the overwritten bytes can still decode. `sqlite_deleted.py` therefore
+  proves each recovered row: (1) if another cell starts inside the row's bytes, only the bytes before
+  it are read and the row is partial (`_overwritten_from`, which also detects a later row whose start
+  is covered by a free-block header); (2) text holding control characters is cut back before them and
+  later columns dropped (`_mark_damage`); (3) a freelist trunk page's list of free pages is skipped;
+  (4) the parsers treat a time outside 2000-2100 as overwritten. `_selftest_overwrite` checks that every
+  recovered row is exactly a written row, or partial with only values from one written row. Rule for
+  the whole tool: show what the evidence proves, mark what is damaged, drop what cannot be told apart.
 
-## Still untested
+## Not done and not recoverable
 
-1. Does `cleanup-orphan-documents` (an AnythingLLM background job) eventually delete the orphaned
-   `vector-cache` / `documents` JSON?
-2. File attached directly in chat (`direct-uploads/`) — recoverable after that job removes it?
-3. Open WebUI / ChromaDB: **all** scenarios. Nothing verified. Its actions differ (delete chat,
-   archive chat, delete file from a knowledge base) — `/reset` is AnythingLLM-only.
-4. Re-run the 4 scenarios on the pinned `mintplexlabs/anythingllm:1.16.1` image; findings so far are
-   from the newer `master` build.
-5. Whether AnythingLLM ever calls LanceDB `optimize()`/prune, which would destroy old versions.
-6. Native installs in VMs. **Done:** Windows 10 + AnythingLLM Desktop (three NTFS rounds, above).
-   The desktop layout matches Docker, and `detect.py` finds `%APPDATA%\anythingllm-desktop\storage`
-   unaided; hashing skips the bundled `engines/` and `models/` folders (25–30 files instead of ~705).
-   **Ubuntu 26.04.1 (4-5 Nov 2026), partly done:** the install works (`pip install -e .` with the
-   pinned versions), live detection finds `~/.config/anythingllm-desktop/storage` unaided (44 files
-   hashed, 100 records), and the folder layout matches Windows. **Still to do on Ubuntu:** the
-   ext4 deletion round (ext4 wipes a deleted file's block pointers, so expect file-system
-   recovery to find little and raw carving to matter more). **Not done:** macOS (dropped to last
-   priority) and a real Ollama install.
-7. E01 images: dropped (not supported, raw images only); the CLI help and the `libewf` wheel are removed.
-8. Evaluation runs: TRIM on versus off, and a comparison with Autopsy and LangurTrace.
+Not tested:
 
-## To do (as of 5 Nov 2026)
+1. A real Ollama install (the parser was only tested on made-up data and a self-test).
+2. macOS (documented as unverified).
+3. Whether AnythingLLM's background job `cleanup-orphan-documents` ever deletes the orphaned
+   `vector-cache` / `documents` JSON, whether it ever calls LanceDB `optimize()`/prune (which would
+   destroy old versions), and files attached directly to a chat (`direct-uploads/`) after that job runs.
+4. The pinned `mintplexlabs/anythingllm:1.16.1` image: the Docker findings are from the newer `master` build.
+5. A comparison with Autopsy and LangurTrace on the same images.
+6. TRIM on a physical SSD (the VM result does not transfer), and whether the guest could use TRIM at all.
+7. Longer delete-to-capture gaps on ext4; the Ubuntu result is one run with a 27 second gap.
+8. Open WebUI Desktop, and a deleted chat with an attached file.
 
-Final deliverables are due **Sun 29 Nov 2026**. Tool work should stop around 20 Nov so the last week
-goes to the report, manual and video.
+Not supported or not recoverable:
 
-In order:
+- E01 images: not supported, raw images only (`.dd`, `.raw`, a flat `.vmdk`, a fixed `.vhd`).
+- Deleted files on NTFS after the clusters and file record are reused (4 minutes after the delete: none;
+  about 30 seconds: some). Which files survive varies from run to run.
+- Deleted files on ext4 through the file system: none (ext4 clears the block pointers); only carving works.
+- Open WebUI's older page copies after the next restart (the WAL is merged and overwritten).
+- Rows whose space was reused by a newer row (partial or gone). Rows under 50 bytes.
+- Deleted SQLite journal files (`anythingllm.db-journal`) are found but not parsed.
+- A deleted file's data on a physical SSD with TRIM on (freed blocks are erased within seconds).
 
-1. **Open WebUI**: first pass done on 5 Nov 2026 (Docker v0.13.0, four scenarios, results below; the
-   parser now reads the WAL history and ChromaDB). Still to do: more scenarios (delete a chat that
-   has an attached file, delete the uploaded file itself, the Open WebUI Desktop app), and review with
-   Naqib, who owns the parser.
-2. **TRIM on versus off** (evaluation): done in the VMware VM on 12 Nov (results below). Still to do:
-   check that the guest could use TRIM at all (`Optimize-Volume -DriveLetter C -ReTrim -Verbose`),
-   and measure TRIM on a physical SSD, which a VM cannot show.
-3. ~~**Ubuntu ext4 deletion round**~~ Done on 24 Nov (results above).
-4. **Comparison with Autopsy and LangurTrace** on the same images (the report's evaluation section).
-5. **Real Ollama install**: Ollama is not on the host. Install it, run a tiny model, check `parsers/ollama.py`.
-6. ~~**`recovery/rebuild.py`** (rebuild documents from chunks, Emily).~~ Done (11-12 Nov). Still to do: run the
-   four-file test on the real apps (embed, attach, knowledge base, chat upload, then delete).
-7. ~~**Known-gap fix**: intact-head partial rows in `sqlite_deleted.py`.~~ Done (branch `anythingllm-report`).
-8. ~~**E01 images**~~ Dropped on 24 Nov: raw images only; removed from the CLI help, and the `libewf` wheel was deleted.
-9. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, test `cleanup-orphan-documents`,
-   check whether AnythingLLM ever prunes old Lance versions, draft the LanceDB report section.
-10. **macOS**: last priority, documented as unverified.
+## To do (updated 24 Nov 2026)
 
-Deliverables: user manual (start from the README "How to run"), 6-10 page IEEE report (at least 10
-references, 70% journals or conferences), 5-10 minute subtitled video.
+Final deliverables are due **Sun 29 Nov 2026**. The code is frozen apart from fixes.
 
-## Known gaps (to do)
+1. **Real Ollama install**: pull a tiny model, chat, delete, run the tool (friend).
+2. **Comparison with Autopsy and LangurTrace**, or a comparison by documented features (report).
+3. **Yue Heng**: re-run the delete scenarios on the pinned v1.16.1 image, draft the LanceDB report section.
+4. **Naqib**: review the Open WebUI parser changes (`parsers/openwebui.py`).
+5. **Optional**: parse the deleted `anythingllm.db-journal` files; fix the path label in `image.py`
+   (see Known gaps).
+6. **Deliverables**: user manual (start from the README "How to run"), 6-10 page IEEE report (at least 10
+   references, 70% journals or conferences), 5-10 minute subtitled video.
+
+## Known gaps
 
 - Recovered rows shorter than 50 bytes are skipped (`MIN_PAYLOAD`, to avoid false hits). In Open WebUI
   this loses some short ChromaDB metadata rows, so a deleted file comes back with 12 of 16 chunks.
 - Two tables with the same number of columns can match the same cell (Open WebUI's `chat_file` and
   `knowledge_file`); the parser filters the known case, but other pairs could still be confused.
-
-- ~~`sqlite_deleted.py`: intact-head rows with an overwritten tail were dropped.~~ Fixed: `parse_cell`
-  now returns what lies inside the region as a partial row (tried only after `parse_headless`), and a
-  recovered row must also fit the column types and NOT NULL rules of its table, which removed a false
-  "deleted thread" seen on real AnythingLLM data.
+- The extraction line for an ext4 image prints a wrong path prefix
+  (`/usr/src/linux-headers-.../asm//home/ubuntu/...`); only the label is wrong, not the data.
 
 ## Repo
 
@@ -367,8 +333,7 @@ experiments/             proofs of concept + results README — NOT the tool, re
 ```
 
 `Record` fields: `timestamp, app, type, status, content, source_file, sha256, details`.
-Only `recovery/rebuild.py` is still a `NotImplementedError` stub. `sqlite_deleted.py` is done
-(freelist pages, unused space in live pages, overwritten cell heads, partial rows).
+`sqlite_deleted.py` covers freelist pages, unused space in live pages, overwritten cell heads, WAL page history and partial rows.
 
 ## How to run
 
@@ -488,25 +453,4 @@ The `sqlite_deleted` selftest builds its test data with the system SQLite, so it
 on where a given SQLite version places a new cell (it failed on 3.46.1 until it was made
 independent of that).
 
-**Not installed or not tested**: Ollama (not on the host), Open WebUI, macOS.
-- **Extra test (13 Nov): /reset and a deleted workspace.** `/reset` in a TraceTest thread shows as
-  4 hidden messages. Deleting workspace TempCase removed its LanceDB table, but A5's chunks were
-  left in vector-cache (16, rebuilt 100% against the library copy) and the deleted chat came
-  back from free space with its answer cut off. Two fixes came out of it: `sqlite_deleted.py`
-  now marks a recovered row damaged when its text holds bytes of a later row (control
-  characters), keeps the text up to there and drops the columns after it (A4's old workspace
-  link had come back as "workspace 53"); and a reply whose JSON is cut off is read up to where
-  it breaks, with the sources whose titles survived, so the chat still links to A5.
-- **Proof that reused space is not shown as the old row (13 Nov).** A fuzz test (rows written,
-  deleted, new rows written on top, more deleted; 2,000 databases, journal and WAL) found
-  recovered rows showing values that were never written, with no warning: a newer row can
-  start anywhere inside a deleted row's bytes, even on its last byte, and the overwritten
-  bytes still decode (a date came out 0.12 s off). `sqlite_deleted.py` now proves each
-  recovered row instead of trusting it: (1) if another cell starts inside the row's bytes,
-  only the bytes before it are read and the row is partial (`_overwritten_from`); (2) text
-  holding control characters is cut back before them and later columns dropped
-  (`_mark_damage`); (3) a freelist trunk page's list of free pages is skipped; (4) the
-  parsers treat a time outside 2000-2100 as overwritten. The same test is in the self-test
-  (`_selftest_overwrite`): every recovered row is exactly a written row, or partial with only
-  values from one written row. Rule for the whole tool: show what the evidence proves, mark
-  what is damaged, drop what cannot be told apart.
+**Not tested**: a real Ollama install, macOS.
