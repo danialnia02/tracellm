@@ -279,6 +279,13 @@ databases; the real apps still need the same test by hand).
   C5 after the fix: the deleted file rebuilt from 57 chunks, 93.6%, every paragraph real and in
   order; its 8 missing sections were overwritten. Stress test on the copies from tests B2, B5 and C5
   (random 0-50% loss, shuffled): 1,920 runs, 0 failures.
+- **Deleted knowledge base search entry (25 Nov, test C6).** Deleting a knowledge base also deletes
+  its own ChromaDB entry ("<name>
+
+<description>"). Recovered, it has no file id, so it showed as
+  an unnamed document. It is now matched to the knowledge base by its text and reported as that
+  knowledge base's search entry. Deleted knowledge-base/file links now name both sides instead of
+  showing two ids.
 
 ## Not done and not recoverable
 
