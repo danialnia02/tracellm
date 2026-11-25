@@ -90,7 +90,7 @@ what is missing; it is a result either way.
 
 ## 5. Regression numbers (run these after any change to `sqlite_deleted.py`)
 
-These need the lead's data, which is not in the repo. They are here so a change can be checked.
+The data behind these numbers was deleted on 25 Nov, when every test was redone from scratch, so they cannot be re-run. Treat them as the results from the earlier tests; compare a change against the new runs instead.
 
 | Data | Result |
 |---|---|

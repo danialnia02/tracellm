@@ -31,12 +31,12 @@ Deadline is **Sun 29 Nov 2026**. The code is frozen apart from fixes.
 6. **macOS**: not tested, documented as unverified.
 7. **Deliverables**: user manual, 6-10 page IEEE report (Google Doc, "DF Final 2 Report" tab), 5-10 minute subtitled video.
 
-## Data that is not in the repo (the lead's machine)
+## Test data
 
-- `../projectesting/owui-v0.13.0/{s0..s4}`: Open WebUI states after each action.
-- `../projectesting/ntfs-out-2`, `ntfs-out-3`: folders extracted from the Windows 10 VM; the VMware VMs and snapshots.
-- The disk images were deleted to save space; `CONTEXT.md` says how to export them again
-  (`vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image).
+None is kept. On 25 Nov all earlier evidence folders and disk images were deleted and every test is being redone
+from scratch; the results are recorded in `CONTEXT.md`. Disk images are exported to
+`../projectesting/images/` (`vmware-vdiskmanager -r <current .vmdk> -t 2`; the `-flat.vmdk` is the raw image)
+and deleted after each run to save space.
 
 ## Rules
 
