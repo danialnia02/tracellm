@@ -1,4 +1,4 @@
-"""Entry point: tracellm [evidence ...] [--live] -o <output folder>. Owner: Danial.
+"""Entry point: tracellm [evidence ...] [--live] -o <output folder>.
 
 Flow: find app folders -> hash every file -> run each parser -> hash again -> write HTML + CSV.
 

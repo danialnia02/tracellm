@@ -1,4 +1,4 @@
-"""Rebuild full documents from loose chunks (LanceDB + ChromaDB). Owner: Emily.
+"""Rebuild full documents from loose chunks (LanceDB + ChromaDB).
 
 A vector database never stores a document whole, only its chunks. When the document itself is
 gone the chunks are all that is left, so this module puts them back together:

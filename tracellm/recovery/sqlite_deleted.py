@@ -1,4 +1,4 @@
-"""Recover really-deleted rows from a SQLite file (free pages). Owner: Emily.
+"""Recover really-deleted rows from a SQLite file (free pages).
 
 When a row is deleted and its whole page is released, the page goes on the freelist with its
 bytes untouched (unless `secure_delete` is on). This walks the freelist, tries to read a table

@@ -1,4 +1,4 @@
-"""Cross-platform detection of LLM app data folders. Owner: Danial."""
+"""Cross-platform detection of LLM app data folders."""
 import os
 import platform
 from pathlib import Path

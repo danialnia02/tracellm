@@ -47,10 +47,10 @@ Not yet verified: Ollama on a real install, Linux and macOS. E01 images are not 
 
 | Person | Area | Files |
 |---|---|---|
-| Danial | App detection (Win/Linux/macOS), hashing, Ollama, HTML/CSV report, integration | `cli.py`, `parsers/ollama.py` |
+| Lead | App detection (Win/Linux/macOS), hashing, Ollama, HTML/CSV report, integration | `cli.py`, `parsers/ollama.py` |
 | Yu Heng | AnythingLLM: chats, documents, LanceDB version recovery (version diff is done) | `parsers/anythingllm.py` |
-| Naqib | Open WebUI: chats, files, live ChromaDB chunks (not yet verified) | `parsers/openwebui.py` |
-| Emily | Rebuilding documents from chunks (deleted SQLite rows are done) | `recovery/rebuild.py`, `recovery/sqlite_deleted.py` |
+| Open WebUI owner | Open WebUI: chats, files, live ChromaDB chunks (not yet verified) | `parsers/openwebui.py` |
+| SQLite and rebuild owner | Rebuilding documents from chunks (deleted SQLite rows are done) | `recovery/rebuild.py`, `recovery/sqlite_deleted.py` |
 
 ## How the pieces connect
 

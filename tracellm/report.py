@@ -1,4 +1,4 @@
-"""The HTML report: one self-contained file, no internet needed. Owner: Danial.
+"""The HTML report: one self-contained file, no internet needed.
 
 All records and hashes are embedded as JSON and drawn by the page's own script, so the
 report opens on an offline forensic workstation and shows every recovered byte (nothing is
