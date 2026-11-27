@@ -124,6 +124,22 @@ python -m tracellm.recovery.rebuild --selftest
 python -m tracellm.sqlite_ro
 ```
 
+## Build the Windows executable
+
+`tracellm.exe` is a single file that runs without Python installed. Build it from the repo folder
+(about 3 minutes; the result is about 158 MB, so attach it to a GitHub Release, not a commit):
+
+```bash
+pip install pyinstaller
+python -c "open('entry.py','w').write('from tracellm.cli import main\nmain()\n')"
+python -m PyInstaller --onefile --name tracellm --paths . --collect-submodules tracellm --collect-all lance --collect-all pytsk3 --collect-all pyarrow entry.py
+```
+
+The file appears at `dist\tracellm.exe` (`dist/` and `build/` are gitignored; delete `entry.py` and `tracellm.spec` afterwards).
+It takes the same arguments as `python -m tracellm.cli`: `tracellm.exe path\to\evidence -o output\case1`.
+`--collect-submodules tracellm` is required: the parsers are loaded by name at run time, and without it the exe finds 0 records.
+Tested on 27 Nov: on this laptop's live data the exe and the Python tool both give 172 records, 79 of them recovered.
+
 ## Rules
 
 - Work on your own branch, merge into `main` via pull request.
