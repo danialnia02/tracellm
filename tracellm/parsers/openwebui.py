@@ -501,6 +501,20 @@ def _parse_chroma(folder, records, names, knowledge_names):
         if (m.get("file_id"), text) in live_texts and live_meta.get(emb_id, {}).get("chroma:document") == text:
             continue  # an old copy of a row that is still there, not a deleted chunk
         where, page, partial = pages[emb_id]
+        # a knowledge base's own search entry ("<name>\n\n<description>") is deleted with it; it is
+        # not a document chunk, so it is reported as that knowledge base's entry
+        kb = None if m.get("file_id") else next(
+            (e for e in records if e.type == "event" and e.details.get("kind") == "knowledge"
+             and " ".join(text.split()) == " ".join(f"{e.details.get('name') or ''} {e.details.get('description') or ''}".split())),
+            None)
+        if kb is not None:
+            records.append(Record(
+                timestamp=None, app="openwebui", type="event", status="deleted_recovered",
+                content=f"knowledge base search entry: {' / '.join(text.split(chr(10) * 2))}",
+                source_file="vector_db/chroma.sqlite3", sha256="",
+                details={"kind": "knowledge_index", "knowledge_id": kb.details.get("knowledge_id"), "text": text,
+                         "recovered_from": f"{where} page {page}", "partial": partial}))
+            continue
         # the chunk's own id went with the deleted embeddings row; its row number names it instead
         details = {"chunk_id": f"row-{emb_id}", "seq": emb_id if isinstance(emb_id, int) else None,
                    **_chunk_details(m, names),
@@ -542,6 +556,20 @@ def parse(folder: str) -> list[Record]:
     # Rebuild each file from its chunks. The text Open WebUI extracted at upload is in the file
     # row, so where that row is still readable the rebuilt text is checked against it.
     records.extend(step(rebuild_records, "openwebui", records, texts) or [])
+
+    # links between a knowledge base or chat and a file are read before every name is known;
+    # now that they are, the link says which knowledge base and which file (ids stay in details)
+    kb_name = {e.details["knowledge_id"]: e.details.get("name") for e in records
+               if e.type == "event" and e.details.get("kind") == "knowledge" and e.details.get("knowledge_id")}
+    file_name = {r.details["file_id"]: r.details.get("title") or r.content for r in records
+                 if r.type == "file" and r.details.get("file_id")}
+    for e in records:
+        k = e.details.get("kind")
+        if e.type == "event" and k == "knowledge_file":
+            e.content = (f"knowledge base {kb_name.get(e.details['knowledge_id']) or e.details['knowledge_id']} "
+                         f"held file {file_name.get(e.details['file_id']) or e.details['file_id']}")
+        elif e.type == "event" and k == "chat_file":
+            e.content = f"a chat had file {file_name.get(e.details['file_id']) or e.details['file_id']} attached"
     return records
 
 

@@ -197,7 +197,7 @@ Results depend most on how soon the evidence is captured after the deletion.
 
 ## 8. Check that it works
 
-These need no evidence and no apps. Each must end with `selftest ok`:
+These need no evidence and no apps. The first must end with `8 of 8 checks passed` and the others with `selftest ok`:
 
 ```powershell
 python -m tracellm.selftest

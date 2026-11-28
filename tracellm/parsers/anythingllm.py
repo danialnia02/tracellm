@@ -125,8 +125,16 @@ def _connect(db_path):
 
 def _parse_chats(db_path, records):
     with closing(_connect(db_path)) as db:
+        live_threads = {row["id"] for row in db.execute("SELECT id FROM workspace_threads")}
         for row in db.execute("SELECT * FROM workspace_chats ORDER BY createdAt"):
-            _chat_records(row, "live" if row["include"] else "hidden", records)
+            thread_id = row["thread_id"]
+            if thread_id and thread_id not in live_threads:
+                status = "deleted_recovered"
+                extra = {"recovered_from": "deleted thread"}
+            else:
+                status = "live" if row["include"] else "hidden"
+                extra = {}
+            _chat_records(row, status, records, extra)
 
 
 def _parse_structure(db_path, records):

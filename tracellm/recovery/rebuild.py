@@ -321,6 +321,34 @@ def _place_by_siblings(chunks: list[Record], placed: list, loose: list) -> tuple
     return [p for _, _, p in every], rest
 
 
+def _stored_order(chunks: list[Record]):
+    """(row number -> place in the document, gap between two stored copies or 0).
+
+    A file kept both as itself and in a knowledge base is stored twice, one copy after the
+    other, so its row numbers run 1..n and then n+1..2n. Sorted as they come, a chunk that only
+    survived in the second copy would land after the end of the first. Chunks that survived in
+    both copies show the gap: the same text at row s and at row s + gap. When most such pairs
+    agree on one gap, rows from the second copy are counted back by that gap."""
+    rows: dict = {}
+    for c in chunks:
+        q = _number(c.details.get("seq"))
+        if q is not None:
+            rows.setdefault(_norm(_clean_chunk_text(c.content)), set()).add(q)
+    gaps: dict = {}
+    for qs in rows.values():
+        qs = sorted(qs)
+        for a, b in zip(qs, qs[1:]):
+            gaps[b - a] = gaps.get(b - a, 0) + 1
+    pairs = sum(gaps.values())
+    if not pairs:
+        return (lambda q: q), 0
+    gap, votes = max(gaps.items(), key=lambda kv: kv[1])
+    if votes < 2 or votes * 2 < pairs:
+        return (lambda q: q), 0
+    first = min(q for qs in rows.values() for q in qs)
+    return (lambda q: q - gap if q >= first + gap else q), gap
+
+
 def _order_pieces(chunks: list[Record]) -> tuple[list[tuple[Record, str]], str]:
     """Deduplicate a document's chunks and put them in reading order.
 
@@ -362,8 +390,12 @@ def _order_pieces(chunks: list[Record]) -> tuple[list[tuple[Record, str]], str]:
                 how += f" ({guessed} could not be placed and are shown after the text, apart from it)"
         return placed, how
     if all(_number(r.details.get("seq")) is not None for r, _ in pieces):
-        pieces.sort(key=lambda p: p[0].details["seq"])
-        return pieces, "the order the app stored the chunks in"
+        order, copies = _stored_order(chunks)
+        pieces.sort(key=lambda p: order(p[0].details["seq"]))
+        how = "the order the app stored the chunks in"
+        if copies:
+            how += f" (the document was stored twice, {copies} rows apart; each chunk is placed by its row within its own copy)"
+        return pieces, how
     # no position and no stored order: follow the text the chunks share (_order_chunks)
     by_text = {text: (r, text) for r, text in pieces}
     texts = _order_chunks([r for r, _ in pieces])
@@ -515,6 +547,30 @@ def _named(r: Record) -> bool:
     return any(r.details.get(k) for k in ("doc_key", "title", "name", "filename"))
 
 
+def _by_row_number(r: Record, known: list) -> Record | None:
+    """The document whose chunks surround this chunk's row number, or None.
+
+    A vector database gives row numbers in the order it stores rows, and one file's chunks are
+    stored together. A chunk with no name whose row number lies between the first and last row
+    of exactly one document, in the same database file, with no row of any other document in
+    that span, was stored as part of that document."""
+    q = _number(r.details.get("seq"))
+    if q is None:
+        return None
+    spans: dict = {}
+    for _, k in known:
+        s = _number(k.details.get("seq"))
+        if s is not None and k.source_file == r.source_file:
+            spans.setdefault(k.details["doc_key"], []).append((s, k))
+    hits = [key for key, rows in spans.items() if min(s for s, _ in rows) < q < max(s for s, _ in rows)]
+    if len(hits) != 1:
+        return None
+    lo, hi = min(s for s, _ in spans[hits[0]]), max(s for s, _ in spans[hits[0]])
+    if any(lo <= s <= hi for key, rows in spans.items() if key != hits[0] for s, _ in rows):
+        return None  # another document's rows are mixed in: the span says nothing
+    return min(spans[hits[0]], key=lambda p: abs(p[0] - q))[1]
+
+
 def _adopt_orphans(chunks: list[Record]) -> None:
     """A deleted chunk can come back without the rows that named its document. When its text is
     also a chunk of a named document (or lies inside one), it is that document's chunk: it is
@@ -537,6 +593,8 @@ def _adopt_orphans(chunks: list[Record]) -> None:
             # its file id was lost but its file name survived, and one document has that name
             match = next(k for _, k in known if _extract_title(k) == _extract_title(r))
             why = "file name: the only document of this name"
+        elif (match := _by_row_number(r, known)) is not None:
+            why = "row number: stored between this document's own chunks, with no other document's in between"
         if match:
             for key in ("doc_key", "title", "file_id"):
                 if match.details.get(key) is not None:
@@ -706,6 +764,27 @@ def _selftest():
 
     # a deleted chunk that lost the rows naming its document is filed under it by its text
     named = [_chunk(p, chunk_id=f"n{n}", start=s, doc_key="f2") for n, (p, s) in enumerate(zip(parts, starts))]
+    # stored twice, rows n apart: a chunk that survived only in the second copy goes where its
+    # row within that copy says, not after the end of the first copy
+    n = len(parts)
+    both = [_chunk(p, "deleted_recovered", chunk_id=f"a{i}", seq=100 + i, doc_key="tw") for i, p in enumerate(parts) if i != 8]
+    both += [_chunk(p, "deleted_recovered", chunk_id=f"b{i}", seq=100 + n + i, doc_key="tw") for i, p in enumerate(parts) if i not in (3, 11)]
+    random.Random(5).shuffle(both)
+    tw = rebuild(both)[0]
+    assert tw["text"] == original and "stored twice" in tw["order_method"], tw["order_method"]
+
+    # a chunk with no name and no twin is filed by its row number when it lies inside one
+    # document's run of rows and no other document's rows are in that run
+    run = [_chunk(p, "deleted_recovered", chunk_id=f"r{n}", seq=10 + n, doc_key="f9", title="nine.txt")
+           for n, p in enumerate(parts) if n != 6]
+    other = [_chunk("another file's chunk " * 5, "deleted_recovered", chunk_id="o1", seq=40, doc_key="f8", title="eight.txt")]
+    lone = _chunk(parts[6], "deleted_recovered", title=None, chunk_id="r6", seq=16)
+    outside = _chunk(parts[6] + " and more", "deleted_recovered", title=None, chunk_id="x", seq=99)
+    recs = rebuild_records("openwebui", run + other + [lone, outside])
+    nine = next(d for d in recs if d.details["doc_key"] == "f9")
+    assert lone.details["doc_key"] == "f9" and nine.content == original, nine.details["order_method"]
+    assert "doc_key" not in outside.details  # beyond every run: left unnamed
+
     stray = _chunk(parts[4], "deleted_recovered", title=None, chunk_id="row-9")
     recs = rebuild_records("openwebui", named + [stray])
     assert len(recs) == 1 and stray.details["doc_key"] == "f2" and recs[0].content == original
