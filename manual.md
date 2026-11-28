@@ -37,14 +37,14 @@ Tested on Windows 10 and 11 and Ubuntu. macOS is not tested. E01 images are not 
 
 ## 2. Install
 
-**Option A: the executable (Windows, no Python needed).** Download `tracellm.exe` from the project's
-GitHub Releases page and put it anywhere. It is one file of about 158 MB.
+**Option A: the executable (Windows, no Python needed).** Download `tracellm.exe` from the
+[Releases page](https://github.com/danialnia02/tracellm/releases) and put it anywhere. It is one file of about 158 MB.
 
 **Option B: from source.** Needs Python 3.10 or newer.
 
 ```powershell
-git clone <repository url>
-cd <repository folder>
+git clone https://github.com/danialnia02/tracellm.git
+cd tracellm
 python -m venv .venv
 .venv\Scripts\activate          # Linux and macOS: source .venv/bin/activate
 pip install -e .

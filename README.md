@@ -34,7 +34,7 @@ limits, is in the [manual](manual.md#6-what-can-and-cannot-be-recovered).
 
 ## Quick start
 
-Needs Python 3.10 or newer, or the `tracellm.exe` from the GitHub Releases page (no Python needed).
+Needs Python 3.10 or newer, or `tracellm.exe` from the [Releases page](https://github.com/danialnia02/tracellm/releases) (no Python needed).
 
 ```powershell
 pip install -e .
