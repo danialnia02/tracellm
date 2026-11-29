@@ -15,7 +15,7 @@ Contents: [1 Before you start](#1-before-you-start) · [2 Install](#2-install) �
 
 | App | Where its data lives | Found automatically |
 |---|---|---|
-| AnythingLLM Desktop | Windows `%APPDATA%\anythingllm-desktop\storage`; Linux `~/.config/anythingllm-desktop/storage` | yes |
+| AnythingLLM Desktop | Windows `%APPDATA%\anythingllm-desktop\storage`, Linux `~/.config/anythingllm-desktop/storage` | yes |
 | AnythingLLM in Docker | the folder you mounted as `/app/server/storage` | no, name the folder |
 | Open WebUI in Docker | the volume or folder mounted as `/app/backend/data` | when Docker Desktop is open (see 3.2) |
 | Ollama | `~/.ollama` (prompt history, model list) | yes |
@@ -38,7 +38,7 @@ Tested on Windows 10 and 11 and Ubuntu. macOS is not tested. E01 images are not 
 ## 2. Install
 
 **Option A: the executable (Windows, no Python needed).** Download `tracellm.exe` from the
-[Releases page](https://github.com/danialnia02/tracellm/releases) and put it anywhere. It is one file of about 158 MB.
+[Releases page](https://github.com/danialnia02/tracellm/releases) and put it anywhere. It is one file of about 430 MB.
 
 **Option B: from source.** Needs Python 3.10 or newer.
 
@@ -123,8 +123,8 @@ Open `report.html` in the output folder in any browser. It works offline.
 | Label | Meaning |
 |---|---|
 | Live | still visible in the app |
-| Hidden | still in the database, but the app no longer shows it (for example after `/reset`, or an archived chat) |
-| Deleted, recovered | the user deleted it and TraceLLM recovered it |
+| Hidden by app | still in the database, but the app no longer shows it (for example after `/reset`, or an archived chat) |
+| Deleted · recovered | the user deleted it and TraceLLM recovered it |
 | Partial | part of the record was overwritten later. Only what survived is shown. TraceLLM never fills gaps by guessing |
 
 **Other files in the output folder**
@@ -162,9 +162,9 @@ tracellm D:\images\suspect-flat.vmdk -o output\image1
 |---|---|
 | Remove a document from an AnythingLLM workspace | all its chunk text from older LanceDB versions, and when it was removed |
 | `/reset` a chat | the full chat, marked Hidden |
-| Delete a chat thread | the prompts and answers from free space in the database (some may be Partial) |
+| Delete a chat thread | the prompts and answers. AnythingLLM keeps them in its database after the thread is gone, so they come back in full. Messages the app did erase are recovered from free space in the database (some may be Partial) |
 | Delete a workspace | the workspace row (name, slug, created time), its chats, and orphaned vector and document files |
-| Open WebUI: delete a chat | the title and prompt in full; the reply may be Partial |
+| Open WebUI: delete a chat | the title and prompt in full, and the reply, which may be Partial |
 | Open WebUI: archive a chat | the chat and its messages, marked Hidden |
 | Open WebUI: remove a file from a knowledge base | the file row, the link row, and most of the file's text chunks |
 | Open WebUI: delete a knowledge base | its name and about 150 chunks, plus rebuilt documents |
@@ -187,7 +187,7 @@ Results depend most on how soon the evidence is captured after the deletion.
 
 | Problem | Cause and fix |
 |---|---|
-| "Evidence changed" or "CHANGES FOUND" | an app was running. Quit it fully (also from the system tray, including the Ollama app) and run again |
+| Step 4 says "WARNING: N file(s) differ", or the report says "Evidence changed" or "CHANGES FOUND" | an app was running. Quit it fully (also from the system tray, including the Ollama app) and run again |
 | `Open WebUI not found` | open Docker Desktop, or name the folder with `--live` (section 3.2) |
 | `Found 0 record(s)` with the exe | you are using an exe built without `--collect-submodules tracellm`. Download the release build or rebuild (section 10) |
 | `No module named tracellm` | run from the repository folder, or run `pip install -e .` |
@@ -227,8 +227,8 @@ All evidence is opened read-only (databases are opened from a copy). Every parse
 
 ## 10. Build the Windows executable
 
-From the repository folder (about 3 minutes; the result is about 158 MB, so attach it to a GitHub Release
-instead of committing it):
+From the repository folder. It takes a few minutes. The result is about 430 MB, so attach it to a GitHub
+Release instead of committing it:
 
 ```powershell
 pip install pyinstaller
@@ -238,5 +238,5 @@ python -m PyInstaller --onefile --name tracellm --paths . --collect-submodules t
 
 The file appears at `dist\tracellm.exe`. Delete `entry.py` and `tracellm.spec` afterwards.
 `--collect-submodules tracellm` is required: the parsers are loaded by name at run time.
-Tested on 27 Nov 2026: the exe gives the same records as the Python tool on live data (172 records, 79
-recovered) and on a Windows disk image (76 records, 21 recovered).
+Tested on 29 Nov 2026: the release exe gives the same records as the Python tool on six test-case folders.
+An earlier build gave the same records as the Python tool on a Windows disk image.

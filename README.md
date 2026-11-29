@@ -25,7 +25,7 @@ cannot read. Existing tools read only live rows, so what was deleted is missed.
 | User action | Still recoverable |
 |---|---|
 | Remove a document from a workspace | all its chunk text, and when it was removed |
-| Delete a chat or thread | the prompts and answers, from database free space |
+| Delete a chat or thread | the prompts and answers, from the database or its free space |
 | Delete a workspace or knowledge base | its name, chats and rebuilt documents |
 | Delete files on a disk image | files and vector data, if the space was not reused |
 
