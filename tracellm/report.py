@@ -290,11 +290,13 @@ function method(r) {
   if (f === "disk image") return "Disk image: deleted file";
   if (f === "raw carve") return "Disk image: raw carving";
   if (f.startsWith("earlier page version")) return "SQLite earlier page version (WAL)";
+  if (f === "deleted thread") return "Kept by the app after its thread was deleted";
   return f || null;
 }
 function provenance(r) {
   const f = r.details.recovered_from;
   if (!f) return `Source: <code>${esc(r.source)}</code>`;
+  if (f === "deleted thread") return `Its thread was deleted, but the app kept this message in <code>${esc(r.source)}</code>`;
   return `Recovered by ${esc(method(r))}: ${esc(f)} of <code>${esc(r.source)}</code>`;
 }
 const appsIn = recs => ALL_APPS.filter(a => recs.some(r => r.app === a));
@@ -636,7 +638,7 @@ function renderConv(c) {
     </div>
     <div class="msgs">
       ${usedDeleted.length ? `<div class="callout del"><b>Answers here used a document that was later removed</b>${usedDeleted.map(esc).join(", ")}. Click a 📄 source to see the recovered text.</div>` : ""}
-      ${c.count.deleted_recovered ? `<div class="callout warn"><b>${c.count.deleted_recovered} of ${c.msgs.length} messages were deleted by the user</b>They are no longer in the app. TraceLLM rebuilt them from unused space inside the database file. Dashed bubbles = recovered.</div>` : ""}
+      ${c.count.deleted_recovered ? `<div class="callout warn"><b>${c.count.deleted_recovered} of ${c.msgs.length} messages were deleted by the user</b>${c.msgs.every(m => m.status !== "deleted_recovered" || m.details.recovered_from === "deleted thread") ? "The user deleted their thread. The app removed the thread but kept these messages in its database, where TraceLLM found them." : "They are no longer in the app. TraceLLM rebuilt them from unused space inside the database file."} Dashed bubbles = recovered.</div>` : ""}
       ${c.count.hidden ? `<div class="callout warn"><b>${c.count.hidden} of ${c.msgs.length} messages are hidden by the app</b>The user cleared them from the chat (for example with /reset), so the app no longer shows them. They were never deleted: they are still in the database, marked as not shown.</div>` : ""}
       ${msgs}
     </div>`;

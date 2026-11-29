@@ -56,15 +56,27 @@ def _copy(path):
     return dest
 
 
+def _uri(path: Path) -> str:
+    """The file: URI SQLite needs for this path.
+
+    A network path such as \\\\wsl.localhost\\Ubuntu\\... (Docker and WSL data) becomes
+    file://wsl.localhost/..., and SQLite accepts no host in a URI except localhost. Written as
+    file:////wsl.localhost/... the host moves into the path, which names the same file."""
+    u = path.as_uri()
+    if u.startswith("file://") and not u.startswith("file:///"):
+        u = "file:////" + u[len("file://"):]
+    return u
+
+
 def connect(db_path, row_factory=None):
     """A read-only connection to an evidence database that leaves the evidence untouched."""
     path = Path(db_path).resolve()
     wal = Path(str(path) + "-wal")
     if wal.is_file() and wal.stat().st_size:
-        con = sqlite3.connect(f"{_copy(path).as_uri()}?mode=ro", uri=True)
+        con = sqlite3.connect(f"{_uri(_copy(path))}?mode=ro", uri=True)
         _open.append(con)
     else:
-        con = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
+        con = sqlite3.connect(f"{_uri(path)}?mode=ro&immutable=1", uri=True)
     if row_factory:
         con.row_factory = row_factory
     return con
